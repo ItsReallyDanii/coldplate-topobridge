@@ -1,0 +1,68 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{hyperref}
+\title{coldplate-topobridge\\\large Project Summary}
+\author{coldplate-topobridge maintainers}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\texttt{coldplate-topobridge} is a bounded bridge from coldplate flow-field artifacts to topology-style descriptor artifacts. The repo emphasizes explicit claim boundaries, deterministic workflows, and reproducible descriptor outputs for controlled experimental sandboxes.
+\end{abstract}
+
+\section{Purpose}
+This repository exists to test whether coldplate field artifacts can be converted into stable, reproducible, bounded descriptor summaries without over-claiming physics validation, TopoStream equivalence, or validated 3D ranking power.
+
+\section{Current Scope}
+Implemented capabilities include:
+\begin{itemize}
+  \item Read-only handling of upstream coldplate-style artifacts.
+  \item Bridge-local descriptor generation and packaging.
+  \item Deterministic 2D sandbox field generation.
+  \item Deterministic stacked-slice simple 3D proxy generation.
+  \item Explicit provenance labeling (\texttt{EXACT\_ANALYTIC}, \texttt{QUASI\_ANALYTICAL}, \texttt{SYNTHETIC}).
+\end{itemize}
+
+Explicit non-claims include:
+\begin{itemize}
+  \item No proof of physical realism for sandbox/proxy cases.
+  \item No proof of vortex correspondence.
+  \item No proof of TopoStream semantic compatibility.
+  \item No validated 3D TPMS candidate ranking claim.
+\end{itemize}
+
+\section{Experimental Lanes}
+\subsection{Analytical 2D critic sandbox}
+The current bounded lane includes:
+\begin{itemize}
+  \item \texttt{straight\_channel} (\texttt{EXACT\_ANALYTIC})
+  \item \texttt{single\_obstruction} (\texttt{SYNTHETIC})
+  \item \texttt{constricted\_channel} (\texttt{QUASI\_ANALYTICAL})
+\end{itemize}
+
+\subsection{Multi-slice / simple 3D proxy sandbox}
+The proxy lane models deterministic stacks of 2D slices with controlled variation:
+\begin{itemize}
+  \item \texttt{straight\_stack} (\texttt{EXACT\_ANALYTIC})
+  \item \texttt{obstruction\_stack} (\texttt{SYNTHETIC})
+  \item \texttt{constriction\_stack} (\texttt{QUASI\_ANALYTICAL})
+\end{itemize}
+
+\section{Repository Ethos}
+The methodology is intentionally conservative:
+\begin{enumerate}
+  \item Keep scope narrow.
+  \item Preserve deterministic reproducibility.
+  \item Keep provenance explicit.
+  \item Separate what is shown from what is not shown.
+\end{enumerate}
+
+\section{Reference}
+For full details, see the repository README: \url{https://github.com/}\texttt{<org>/coldplate-topobridge} (update URL as needed).
+
+\end{document}
