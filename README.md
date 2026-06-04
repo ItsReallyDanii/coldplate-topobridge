@@ -1,3 +1,9 @@
+[![CodeScene Average Code Health](https://codescene.io/projects/77868/status-badges/average-code-health?component-name=System%2Fcoldplate-topobridge)](https://codescene.io/projects/77868/architecture/biomarkers?component=System%2Fcoldplate-topobridge)
+[![CodeScene Missed Goals](https://codescene.io/projects/77868/status-badges/missed-goals)](https://codescene.io/projects/77868)
+[![CodeScene System Mastery](https://codescene.io/projects/77868/status-badges/system-mastery?component-name=System%2Fcoldplate-topobridge)](https://codescene.io/projects/77868/)
+[![CodeScene general](https://codescene.io/images/analyzed-by-codescene-badge.svg)](https://codescene.io/projects/77868)
+
+
 # coldplate-topobridge
 
 **A bounded bridge from coldplate flow-field artifacts to topology-style descriptor artifacts.**
