@@ -1,0 +1,369 @@
+"""Primary physical candidate selection and gated multi-slice TopoBridge secondary ranker.
+
+Policy enforced by this module:
+  1. Primary selection ALWAYS computes and ranks candidates using the 3-feature
+     physical baseline (`wetted_area_cm2`, `porosity`, `log10_r_h`) before invoking
+     any TopoBridge feature, with zero dependency on single-slice outputs.
+  2. Standalone TopoBridge ranking is strictly blocked in all automated workflows.
+  3. Single-slice `theta_std` and `grad_mean` are strictly blocked for ranking 3D
+     TPMS candidates because slice-to-slice noise exceeds inter-candidate separation.
+  4. Secondary multi-slice TopoBridge ranking defaults to DISABLED until a
+     Navier-Stokes CHT LOFO benchmark artifact passes every gate threshold.
+
+CLAIM TIER: IMPLEMENTED.
+NOT_PROVEN: physical or topological equivalence with TopoStream vortex tokens.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from topobridge.ranking.lofo_benchmark import (
+    COMBINED_FEATURES,
+    PRIMARY_FEATURES,
+    REQUIRED_SOLVER_FIDELITY,
+    TOPOBRIDGE_STACK_FEATURES,
+    TPMS_SNR_THRESHOLD,
+    _REGRESSION_TOLERANCE_K,
+    fit_predict_ridge,
+    has_all_features,
+)
+
+
+SINGLE_SLICE_FORBIDDEN_FEATURES: Tuple[str, ...] = (
+    "theta_std",
+    "grad_mean",
+    "gradient_mean",
+    "theta_mean",
+    "single_slice_theta_std",
+    "single_slice_grad_mean",
+)
+
+
+class StandaloneTopoBridgeBlockedError(ValueError):
+    """Raised when automated candidate selection attempts standalone TopoBridge ranking."""
+
+
+class SingleSliceRankingBlockedError(ValueError):
+    """Raised when candidate ranking attempts to use single-slice angle/gradient metrics."""
+
+
+def validate_requested_features(
+    requested_features: Sequence[str],
+    *,
+    is_tpms_workflow: bool = True,
+) -> None:
+    """Enforce guardrails blocking standalone TopoBridge and single-slice TPMS ranking."""
+    feats = list(requested_features)
+    if not feats:
+        raise ValueError("requested_features must be non-empty.")
+
+    forbidden_used = [f for f in feats if f in SINGLE_SLICE_FORBIDDEN_FEATURES]
+    if forbidden_used and is_tpms_workflow:
+        raise SingleSliceRankingBlockedError(
+            f"Single-slice TopoBridge descriptors {forbidden_used} are blocked from "
+            "ranking 3D TPMS candidates because slice-to-slice noise exceeds "
+            "inter-candidate separation. Use primary physical features "
+            f"{list(PRIMARY_FEATURES)} and gated multi-slice stack aggregation."
+        )
+
+    has_primary = all(f in feats for f in PRIMARY_FEATURES)
+    has_any_tb = any(
+        f in TOPOBRIDGE_STACK_FEATURES or f.startswith("tb_")
+        for f in feats
+    )
+    if has_any_tb and not has_primary:
+        raise StandaloneTopoBridgeBlockedError(
+            f"Standalone TopoBridge ranking with features {feats} is blocked in "
+            "all automated candidate selection workflows. Primary physical baseline "
+            f"{list(PRIMARY_FEATURES)} must always be computed first."
+        )
+
+
+def verify_gate_artifact(gate_artifact: Optional[Dict[str, Any]]) -> Tuple[bool, List[str]]:
+    """Independently verify a benchmark/gate artifact before enabling secondary ranking.
+
+    Accepts either a full `run_lofo_benchmark()` report (containing `gate_verdict`)
+    or a standalone `gate_verdict` dict. Never trusts `gate_passed: True` without
+    verifying every underlying threshold and solver fidelity.
+    """
+    if gate_artifact is None:
+        return False, ["No Navier-Stokes CHT LOFO gate artifact supplied; secondary ranking defaults to disabled."]
+
+    gv = gate_artifact.get("gate_verdict", gate_artifact)
+    if not isinstance(gv, dict):
+        return False, ["Invalid gate artifact structure."]
+
+    reasons: List[str] = []
+
+    if gv.get("verdict") != "PASS" or gv.get("gate_passed") is not True:
+        reasons.append("Gate artifact verdict is not PASS.")
+
+    fidelity = gv.get("solver_fidelity")
+    if fidelity != REQUIRED_SOLVER_FIDELITY:
+        reasons.append(
+            f"Gate artifact solver_fidelity='{fidelity}' does not match required "
+            f"'{REQUIRED_SOLVER_FIDELITY}'."
+        )
+
+    w_vs_3f = gv.get("w_without_minus_with_vs_baseline_3f_k")
+    if w_vs_3f is None or float(w_vs_3f) <= 0.0:
+        reasons.append(
+            f"W(without) - W(with) vs 3-feature baseline must be > 0.0 K (got {w_vs_3f})."
+        )
+
+    w_vs_area = gv.get("w_without_minus_with_vs_wetted_area_k")
+    if w_vs_area is None or float(w_vs_area) <= 0.0:
+        reasons.append(
+            f"W(without) - W(with) vs wetted_area_cm2 alone must be > 0.0 K (got {w_vs_area})."
+        )
+
+    rho_delta = gv.get("spearman_rho_delta_vs_baseline_3f")
+    if rho_delta is None or float(rho_delta) <= 0.0:
+        reasons.append(
+            f"LOFO Spearman rho improvement must be > 0.0 (got {rho_delta})."
+        )
+
+    reg_3f = gv.get("worst_family_regression_vs_baseline_3f_k")
+    if reg_3f is None or float(reg_3f) > _REGRESSION_TOLERANCE_K:
+        reasons.append(
+            f"Worst-family regression vs 3-feature baseline must be 0.0 K (got {reg_3f})."
+        )
+
+    reg_area = gv.get("worst_family_regression_vs_wetted_area_k")
+    if reg_area is None or float(reg_area) > _REGRESSION_TOLERANCE_K:
+        reasons.append(
+            f"Worst-family regression vs wetted_area_cm2 alone must be 0.0 K (got {reg_area})."
+        )
+
+    snr_info = gv.get("tpms_slice_snr") or {}
+    theta_snr = snr_info.get("theta_std_snr")
+    grad_snr = snr_info.get("grad_mean_snr")
+    if (
+        theta_snr is None
+        or grad_snr is None
+        or float(theta_snr) <= TPMS_SNR_THRESHOLD
+        or float(grad_snr) <= TPMS_SNR_THRESHOLD
+    ):
+        reasons.append(
+            f"TPMS slice-to-slice SNR must exceed {TPMS_SNR_THRESHOLD} "
+            f"(got theta_std_snr={theta_snr}, grad_mean_snr={grad_snr})."
+        )
+
+    return len(reasons) == 0, reasons
+
+
+def _rank_primary_physical(
+    candidates: Sequence[Dict[str, Any]],
+    *,
+    training_candidates: Optional[Sequence[Dict[str, Any]]] = None,
+    alpha: float = 1.0,
+    target_key: str = "hotspot_temp_k",
+    id_key: str = "candidate_id",
+) -> Tuple[List[Dict[str, Any]], str]:
+    """Rank candidates using ONLY `wetted_area_cm2`, `porosity`, and `log10_r_h`.
+
+    Zero dependency on any TopoBridge output.
+    """
+    if not has_all_features(candidates, PRIMARY_FEATURES):
+        raise ValueError(
+            f"All candidates must provide finite primary physical features: "
+            f"{list(PRIMARY_FEATURES)}"
+        )
+
+    X_cand = np.asarray(
+        [[float(c[f]) for f in PRIMARY_FEATURES] for c in candidates],
+        dtype=np.float64,
+    )
+
+    if training_candidates is not None and len(training_candidates) >= 2:
+        X_train = np.asarray(
+            [[float(c[f]) for f in PRIMARY_FEATURES] for c in training_candidates],
+            dtype=np.float64,
+        )
+        y_train = np.asarray(
+            [float(c[target_key]) for c in training_candidates],
+            dtype=np.float64,
+        )
+        scores = fit_predict_ridge(X_train, y_train, X_cand, alpha=alpha)
+        method = "ridge_primary_3f_predicted_hotspot_temp_k"
+        # Lower predicted hotspot temperature is better.
+        order = sorted(
+            range(len(candidates)),
+            key=lambda i: (float(scores[i]), str(candidates[i].get(id_key, f"cand_{i}"))),
+        )
+        ranked = [
+            {
+                "rank": rank_idx + 1,
+                "candidate_id": str(candidates[i].get(id_key, f"cand_{i}")),
+                "family": candidates[i].get("family"),
+                "score": float(scores[i]),
+                "score_direction": "lower_is_better",
+                "wetted_area_cm2": float(candidates[i]["wetted_area_cm2"]),
+                "porosity": float(candidates[i]["porosity"]),
+                "log10_r_h": float(candidates[i]["log10_r_h"]),
+            }
+            for rank_idx, i in enumerate(order)
+        ]
+        return ranked, method
+
+    # Label-free physical baseline screening:
+    # Primary physical predictor is wetted_area_cm2 (higher area -> lower hotspot T,
+    # Spearman rho = -0.8989 in equal-pumping-power benchmark), with deterministic
+    # tie-breaking by lower log10_r_h and higher porosity.
+    method = "physical_baseline_wetted_area_primary"
+    order = sorted(
+        range(len(candidates)),
+        key=lambda i: (
+            -float(candidates[i]["wetted_area_cm2"]),
+            float(candidates[i]["log10_r_h"]),
+            -float(candidates[i]["porosity"]),
+            str(candidates[i].get(id_key, f"cand_{i}")),
+        ),
+    )
+    ranked = [
+        {
+            "rank": rank_idx + 1,
+            "candidate_id": str(candidates[i].get(id_key, f"cand_{i}")),
+            "family": candidates[i].get("family"),
+            "score": float(candidates[i]["wetted_area_cm2"]),
+            "score_direction": "higher_is_better",
+            "wetted_area_cm2": float(candidates[i]["wetted_area_cm2"]),
+            "porosity": float(candidates[i]["porosity"]),
+            "log10_r_h": float(candidates[i]["log10_r_h"]),
+        }
+        for rank_idx, i in enumerate(order)
+    ]
+    return ranked, method
+
+
+def select_candidates(
+    candidates: Sequence[Dict[str, Any]],
+    *,
+    gate_artifact: Optional[Dict[str, Any]] = None,
+    enable_secondary_topobridge: bool = False,
+    feature_mode: str = "primary_physical",
+    requested_features: Optional[Sequence[str]] = None,
+    training_candidates: Optional[Sequence[Dict[str, Any]]] = None,
+    alpha: float = 1.0,
+    target_key: str = "hotspot_temp_k",
+    id_key: str = "candidate_id",
+) -> Dict[str, Any]:
+    """Run primary physical selection and optionally apply gated multi-slice TopoBridge.
+
+    - Always blocks standalone TopoBridge ranking (`feature_mode='standalone_topobridge'`
+      or TopoBridge features without primary physical baseline).
+    - Always blocks single-slice `theta_std` / `grad_mean` ranking.
+    - Always computes primary physical ranking (`wetted_area_cm2`, `porosity`, `log10_r_h`)
+      first with zero dependency on TopoBridge outputs.
+    - Secondary multi-slice TopoBridge ranking defaults to DISABLED and only activates
+      when `enable_secondary_topobridge=True` AND `gate_artifact` passes every
+      Navier-Stokes CHT LOFO promotion gate check.
+    """
+    if not candidates:
+        raise ValueError("candidates must be non-empty.")
+
+    if feature_mode == "standalone_topobridge":
+        raise StandaloneTopoBridgeBlockedError(
+            "Standalone TopoBridge ranking is blocked in all automated candidate "
+            "selection workflows."
+        )
+
+    if requested_features is not None:
+        validate_requested_features(requested_features, is_tpms_workflow=True)
+
+    # Step 1: Mandatory primary physical selection (zero TopoBridge dependency)
+    primary_ranking, primary_method = _rank_primary_physical(
+        candidates,
+        training_candidates=training_candidates,
+        alpha=alpha,
+        target_key=target_key,
+        id_key=id_key,
+    )
+
+    # Step 2: Gated secondary multi-slice TopoBridge ranking (disabled by default)
+    secondary_applied = False
+    secondary_disabled_reasons: List[str] = []
+    final_ranking = list(primary_ranking)
+    secondary_method: Optional[str] = None
+    secondary_features_used: List[str] = []
+
+    if not enable_secondary_topobridge:
+        secondary_disabled_reasons.append(
+            "Secondary multi-slice TopoBridge ranking defaults to disabled."
+        )
+    else:
+        gate_ok, gate_reasons = verify_gate_artifact(gate_artifact)
+        if not gate_ok:
+            secondary_disabled_reasons.extend(gate_reasons)
+        elif not has_all_features(candidates, TOPOBRIDGE_STACK_FEATURES):
+            secondary_disabled_reasons.append(
+                f"Candidates missing required multi-slice stack features: "
+                f"{list(TOPOBRIDGE_STACK_FEATURES)}"
+            )
+        elif training_candidates is None or len(training_candidates) < 2 or not has_all_features(
+            training_candidates, COMBINED_FEATURES
+        ):
+            secondary_disabled_reasons.append(
+                "Gated secondary ranking requires labeled Navier-Stokes CHT training "
+                "candidates with both primary physical and multi-slice stack features."
+            )
+        else:
+            X_train = np.asarray(
+                [[float(c[f]) for f in COMBINED_FEATURES] for c in training_candidates],
+                dtype=np.float64,
+            )
+            y_train = np.asarray(
+                [float(c[target_key]) for c in training_candidates],
+                dtype=np.float64,
+            )
+            X_cand = np.asarray(
+                [[float(c[f]) for f in COMBINED_FEATURES] for c in candidates],
+                dtype=np.float64,
+            )
+            scores = fit_predict_ridge(X_train, y_train, X_cand, alpha=alpha)
+            order = sorted(
+                range(len(candidates)),
+                key=lambda i: (float(scores[i]), str(candidates[i].get(id_key, f"cand_{i}"))),
+            )
+            final_ranking = [
+                {
+                    "rank": rank_idx + 1,
+                    "candidate_id": str(candidates[i].get(id_key, f"cand_{i}")),
+                    "family": candidates[i].get("family"),
+                    "score": float(scores[i]),
+                    "score_direction": "lower_is_better",
+                    "wetted_area_cm2": float(candidates[i]["wetted_area_cm2"]),
+                    "porosity": float(candidates[i]["porosity"]),
+                    "log10_r_h": float(candidates[i]["log10_r_h"]),
+                    "tb_stack_theta_std_mean": float(candidates[i]["tb_stack_theta_std_mean"]),
+                    "tb_stack_grad_mean": float(candidates[i]["tb_stack_grad_mean"]),
+                    "tb_stack_trans_ratio_mean": float(candidates[i]["tb_stack_trans_ratio_mean"]),
+                }
+                for rank_idx, i in enumerate(order)
+            ]
+            secondary_applied = True
+            secondary_method = "ridge_primary_3f_plus_tb_stack_predicted_hotspot_temp_k"
+            secondary_features_used = list(TOPOBRIDGE_STACK_FEATURES)
+
+    return {
+        "schema_version": "1.0.0",
+        "selection_schema_id": "topobridge_gated_candidate_selection",
+        "primary_features_used": list(PRIMARY_FEATURES),
+        "primary_ranking_method": primary_method,
+        "primary_ranking": primary_ranking,
+        "secondary_topobridge_requested": bool(enable_secondary_topobridge),
+        "secondary_topobridge_applied": secondary_applied,
+        "secondary_ranking_method": secondary_method,
+        "secondary_features_used": secondary_features_used,
+        "secondary_disabled_reasons": secondary_disabled_reasons,
+        "final_ranking": final_ranking,
+        "selected_top_candidate_id": final_ranking[0]["candidate_id"],
+        "claim_tier": "IMPLEMENTED",
+        "NOT_PROVEN": [
+            "Bridge descriptors are not vortex charges, winding numbers, or TopoStream tokens",
+            "Surrogate-field gains do not satisfy the Navier-Stokes CHT promotion gate",
+        ],
+    }

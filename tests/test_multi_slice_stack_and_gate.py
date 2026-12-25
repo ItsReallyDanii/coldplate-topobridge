@@ -1,0 +1,511 @@
+"""Tests for multi-slice stack aggregation, primary physical selection, LOFO benchmark
+harness, Navier-Stokes CHT promotion gate, and CLI subcommands.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, List
+
+import numpy as np
+import pytest
+
+from topobridge.adapters.coldplate_field_loader import load_field_bundle
+from topobridge.adapters.stage4_velocity_adapter import (
+    load_stage4_field_stack,
+    resolve_axial_slice_indices,
+)
+from topobridge.encode.field_to_signature import encode_field_stack
+from topobridge.ranking import (
+    PRIMARY_FEATURES,
+    TOPOBRIDGE_STACK_FEATURES,
+    SingleSliceRankingBlockedError,
+    StandaloneTopoBridgeBlockedError,
+    compute_tpms_slice_snr,
+    evaluate_promotion_gate,
+    run_lofo_benchmark,
+    select_candidates,
+    spearman_rho,
+    verify_gate_artifact,
+)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _write_2d_slice(
+    tmp_path: Path,
+    name: str,
+    u: np.ndarray,
+    v: np.ndarray,
+    solid_mask: np.ndarray,
+    scalar: np.ndarray | None = None,
+) -> Path:
+    ny, nx = u.shape
+    npz_path = tmp_path / f"{name}.npz"
+    if scalar is not None:
+        np.savez(str(npz_path), u=u, v=v, solid_mask=solid_mask, scalar=scalar)
+    else:
+        np.savez(str(npz_path), u=u, v=v, solid_mask=solid_mask)
+
+    meta_path = tmp_path / f"{name}.meta.json"
+    with open(meta_path, "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "schema_version": "1.0.0",
+                "source_repo": "test_stack",
+                "source_stage": "synthetic",
+                "source_artifact": f"{name}.npz",
+                "source_commit": "deadbeef",
+                "preprocessing": ["synthetic_slice"],
+                "grid_nx": nx,
+                "grid_ny": ny,
+                "grid_dx": 0.1,
+                "grid_dy": 0.1,
+                "field_frozen_at": "2026-03-10T17:00:00Z",
+            },
+            f,
+        )
+    return npz_path
+
+
+def _make_synthetic_lofo_dataset(
+    *,
+    tb_helpful: bool = True,
+    high_tpms_snr: bool = True,
+    include_tb: bool = True,
+) -> List[Dict[str, Any]]:
+    """Build a deterministic 4-family x 4-candidate = 16-candidate dataset.
+
+    When `tb_helpful=True`, hotspot_temp_k depends on wetted_area_cm2, porosity,
+    log10_r_h, AND a genuine physical multi-slice flow mixing term captured by
+    `tb_stack_theta_std_mean` and `tb_stack_grad_mean` that differentiates
+    candidates with nearly equal wetted area inside each family.
+    """
+    families = [
+        ("straight_channel", False, 0.0),
+        ("pin_fin", False, 1.0),
+        ("diamond_tpms", True, 2.0),
+        ("gyroid_tpms", True, 3.0),
+    ]
+    rows: List[Dict[str, Any]] = []
+    for fam_name, is_tpms, fam_offset in families:
+        # 4 candidates per family: c2 looks best on geometry/hydraulics alone
+        # (highest wetted_area, highest porosity, lowest log10_r_h), while c1 has
+        # strong multi-slice flow mixing that lowers hotspot temp when tb_helpful=True.
+        configs = [
+            (17.5 + fam_offset * 2.5, 0.46, -0.35, 0.30, 0.15, 0.04),
+            (18.0 + fam_offset * 2.5, 0.50, -0.42, 1.85, 0.95, 0.35),
+            (18.8 + fam_offset * 2.5, 0.58, -0.52, 0.25, 0.12, 0.03),
+            (18.2 + fam_offset * 2.5, 0.52, -0.45, 0.90, 0.45, 0.14),
+        ]
+        for idx, (area, por, log_rh, tb_theta, tb_grad, tb_trans) in enumerate(configs):
+            # Base thermal physics: higher wetted area -> lower hotspot temperature
+            base_temp = 135.0 - 2.2 * area - 4.0 * por + 3.0 * log_rh
+            if tb_helpful:
+                # Strong mixing lowers hotspot temp by ~8 K
+                hotspot_temp = base_temp - 5.5 * tb_theta - 3.5 * tb_grad - 2.0 * tb_trans
+            else:
+                # Purely geometric temperature (TopoBridge adds pure noise)
+                hotspot_temp = base_temp + (0.2 if idx % 2 == 0 else -0.2)
+
+            row: Dict[str, Any] = {
+                "candidate_id": f"{fam_name}_c{idx}",
+                "family": fam_name,
+                "is_tpms": is_tpms,
+                "wetted_area_cm2": area,
+                "porosity": por,
+                "log10_r_h": log_rh,
+                "hotspot_temp_k": float(hotspot_temp),
+            }
+            if include_tb:
+                row["tb_stack_theta_std_mean"] = tb_theta
+                row["tb_stack_grad_mean"] = tb_grad
+                row["tb_stack_trans_ratio_mean"] = tb_trans
+                noise_scale = 0.05 if high_tpms_snr else 0.85
+                row["slice_metrics"] = [
+                    {
+                        "slice_index": s,
+                        "theta_std": tb_theta + noise_scale * ((s - 2) * 0.5),
+                        "grad_mean": tb_grad + noise_scale * ((s - 2) * 0.3),
+                    }
+                    for s in range(5)
+                ]
+            rows.append(row)
+    return rows
+
+
+class TestMultiSliceStackAggregation:
+    def test_stack_encoder_is_deterministic_and_order_invariant(self, tmp_path):
+        ny, nx = 16, 16
+        y_idx, x_idx = np.mgrid[:ny, :nx]
+        bundles = []
+        for k in range(3):
+            cx, cy = nx / 2 + k - 1, ny / 2
+            dx = (x_idx - cx).astype(np.float64)
+            dy = (y_idx - cy).astype(np.float64)
+            mag = np.sqrt(dx**2 + dy**2) + 1e-8
+            u = -dy / mag
+            v = dx / mag
+            solid = np.zeros((ny, nx), dtype=np.uint8)
+            scalar = np.full((ny, nx), 10.0, dtype=np.float64)
+            p = _write_2d_slice(tmp_path, f"slice_{k}", u, v, solid, scalar=scalar)
+            bundles.append(load_field_bundle(str(p)))
+
+        out1 = encode_field_stack(bundles, slice_indices=[10, 20, 30], slice_axis="z")
+        # Pass in reversed order — output and SHA must be identical
+        out2 = encode_field_stack(
+            list(reversed(bundles)), slice_indices=[30, 20, 10], slice_axis="z"
+        )
+
+        assert out1.stack_sha256 == out2.stack_sha256
+        assert out1.slice_indices == [10, 20, 30]
+        desc = out1.summary["stack_descriptors"]
+        assert desc["tb_stack_theta_std_mean"] > 0.5
+        assert desc["tb_stack_grad_mean"] > 0.0
+        assert desc["tb_stack_trans_ratio_mean"] is not None
+        assert desc["tb_stack_trans_ratio_mean"] > 1e-5
+        assert out1.summary["transverse_validity"]["all_slices_valid_transverse"] is True
+        assert out1.summary["ranking_policy"]["single_slice_tpms_ranking_allowed"] is False
+        assert out1.summary["ranking_policy"]["standalone_topobridge_ranking_allowed"] is False
+        assert out1.summary["ranking_policy"]["secondary_ranking_default"] == "disabled"
+        # Guardrail: no TopoStream vortex/charge fields
+        summary_str = json.dumps(out1.summary)
+        assert "token_type" not in summary_str
+
+    def test_zero_transverse_flow_retains_transverse_max_ratio_validity_check(self, tmp_path):
+        ny, nx = 16, 16
+        bundles = []
+        for k in range(3):
+            u = np.full((ny, nx), 1e-10, dtype=np.float64)
+            v = np.full((ny, nx), 1e-10, dtype=np.float64)
+            solid = np.zeros((ny, nx), dtype=np.uint8)
+            scalar = np.full((ny, nx), 100.0, dtype=np.float64)
+            p = _write_2d_slice(tmp_path, f"zero_trans_{k}", u, v, solid, scalar=scalar)
+            bundles.append(load_field_bundle(str(p)))
+
+        out = encode_field_stack(bundles, slice_indices=[5, 15, 25], slice_axis="z")
+        desc = out.summary["stack_descriptors"]
+        validity = out.summary["transverse_validity"]
+
+        assert desc["tb_stack_theta_std_mean"] == 0.0
+        assert desc["tb_stack_grad_mean"] == 0.0
+        assert desc["tb_stack_trans_ratio_mean"] is not None
+        assert desc["tb_stack_trans_ratio_mean"] < 1e-5
+        assert validity["zero_transverse_flow_detected"] is True
+        assert validity["all_slices_valid_transverse"] is False
+        assert validity["zero_transverse_slices"] == [5, 15, 25]
+
+    def test_real_stage4_velocity_artifacts_multi_slice_stack(self):
+        diamond_vel = REPO_ROOT / "01_diamond_velocity_field.npz"
+        diamond_prov = REPO_ROOT / "candidate01_provenance.json"
+        uniform_vel = REPO_ROOT / "baseline_candidtate_velocity_field.npz"
+        uniform_prov = REPO_ROOT / "unifrom_baseline_channel_provenance.json"
+
+        if not (diamond_vel.exists() and diamond_prov.exists()):
+            pytest.skip("Real Stage 4 velocity artifacts not present in repo root.")
+
+        bundles_d, idx_d = load_stage4_field_stack(
+            str(diamond_vel),
+            str(diamond_prov),
+            slice_axis="z",
+            slice_indices=[10, 20, 30, 40],
+        )
+        out_d1 = encode_field_stack(bundles_d, slice_indices=idx_d, slice_axis="z")
+        out_d2 = encode_field_stack(bundles_d, slice_indices=idx_d, slice_axis="z")
+
+        assert out_d1.stack_sha256 == out_d2.stack_sha256
+        assert out_d1.summary["n_slices"] == 4
+        assert out_d1.summary["stack_descriptors"]["tb_stack_theta_std_mean"] > 1.0
+        assert out_d1.summary["stack_descriptors"]["tb_stack_grad_mean"] > 0.5
+        assert out_d1.summary["transverse_validity"]["all_slices_valid_transverse"] is True
+
+        if uniform_vel.exists() and uniform_prov.exists():
+            bundles_u, idx_u = load_stage4_field_stack(
+                str(uniform_vel),
+                str(uniform_prov),
+                slice_axis="z",
+                slice_indices=[10, 25, 40],
+            )
+            out_u = encode_field_stack(bundles_u, slice_indices=idx_u, slice_axis="z")
+            assert out_u.summary["transverse_validity"]["zero_transverse_flow_detected"] is True
+            assert out_u.summary["stack_descriptors"]["tb_stack_trans_ratio_mean"] < 1e-5
+
+    def test_resolve_axial_slice_indices_deterministic(self):
+        assert resolve_axial_slice_indices(50, n_slices=5) == [5, 15, 24, 34, 44]
+        assert resolve_axial_slice_indices(50, slice_indices=[30, 10, 20]) == [10, 20, 30]
+
+
+class TestPrimarySelectionAndGuardrails:
+    def test_primary_selection_runs_without_any_topobridge_features(self):
+        candidates = _make_synthetic_lofo_dataset(include_tb=False)
+        res = select_candidates(candidates)
+
+        assert res["primary_features_used"] == list(PRIMARY_FEATURES)
+        assert res["secondary_topobridge_applied"] is False
+        assert res["secondary_features_used"] == []
+        assert res["final_ranking"] == res["primary_ranking"]
+        # Highest wetted_area_cm2 candidate should be ranked #1 in label-free screening
+        best_area = max(c["wetted_area_cm2"] for c in candidates)
+        assert res["final_ranking"][0]["wetted_area_cm2"] == best_area
+
+    def test_standalone_topobridge_selection_is_blocked(self):
+        candidates = _make_synthetic_lofo_dataset(include_tb=True)
+        with pytest.raises(StandaloneTopoBridgeBlockedError):
+            select_candidates(candidates, feature_mode="standalone_topobridge")
+
+        with pytest.raises(StandaloneTopoBridgeBlockedError):
+            select_candidates(
+                candidates,
+                requested_features=list(TOPOBRIDGE_STACK_FEATURES),
+            )
+
+    def test_single_slice_tpms_ranking_is_blocked(self):
+        candidates = _make_synthetic_lofo_dataset(include_tb=True)
+        with pytest.raises(SingleSliceRankingBlockedError):
+            select_candidates(
+                candidates,
+                requested_features=["wetted_area_cm2", "porosity", "log10_r_h", "theta_std"],
+            )
+        with pytest.raises(SingleSliceRankingBlockedError):
+            select_candidates(
+                candidates,
+                requested_features=["wetted_area_cm2", "porosity", "log10_r_h", "grad_mean"],
+            )
+
+
+class TestLOFOBenchmarkAndPromotionGate:
+    def test_baseline_only_lofo_report_reproduces_cleanly_without_topobridge(self):
+        candidates = _make_synthetic_lofo_dataset(include_tb=False)
+        report = run_lofo_benchmark(candidates, solver_fidelity="navier_stokes_cht")
+
+        assert report["models"]["wetted_area_only"]["lofo_mae_k"] >= 0.0
+        assert report["models"]["baseline_3f"]["lofo_mae_k"] >= 0.0
+        assert report["models"]["baseline_3f_plus_tb_stack"] is None
+        assert report["gate_verdict"]["verdict"] == "FAIL"
+        assert report["gate_verdict"]["secondary_ranking_enabled"] is False
+
+    def test_surrogate_gains_never_pass_navier_stokes_cht_gate(self):
+        candidates = _make_synthetic_lofo_dataset(tb_helpful=True, high_tpms_snr=True)
+        report = run_lofo_benchmark(
+            candidates,
+            solver_fidelity="darcy_surrogate",
+            include_standalone_diagnostic=True,
+        )
+        gv = report["gate_verdict"]
+
+        # Even though surrogate gains are positive, the gate MUST FAIL!
+        assert gv["w_without_minus_with_vs_baseline_3f_k"] > 0.0
+        assert gv["w_without_minus_with_vs_wetted_area_k"] > 0.0
+        assert gv["spearman_rho_delta_vs_baseline_3f"] > 0.0
+        assert gv["worst_family_regression_vs_baseline_3f_k"] == 0.0
+        assert gv["checks"]["solver_fidelity_is_navier_stokes_cht"] is False
+        assert gv["verdict"] == "FAIL"
+        assert gv["gate_passed"] is False
+        assert gv["secondary_ranking_enabled"] is False
+        assert report["models"]["standalone_topobridge_diagnostic"]["blocked_for_selection"] is True
+
+        # Selection with surrogate gate artifact must keep secondary disabled
+        sel = select_candidates(
+            candidates[:4],
+            training_candidates=candidates[4:],
+            gate_artifact=report,
+            enable_secondary_topobridge=True,
+        )
+        assert sel["secondary_topobridge_applied"] is False
+        assert sel["final_ranking"] == sel["primary_ranking"]
+
+    def test_low_tpms_snr_blocks_gate_and_angle_descriptors(self):
+        candidates = _make_synthetic_lofo_dataset(tb_helpful=True, high_tpms_snr=False)
+        report = run_lofo_benchmark(candidates, solver_fidelity="navier_stokes_cht")
+        gv = report["gate_verdict"]
+
+        assert gv["tpms_slice_snr"]["min_snr"] <= 1.0
+        assert gv["checks"]["tpms_slice_snr_exceeds_1"] is False
+        assert gv["verdict"] == "FAIL"
+        assert gv["tpms_angle_descriptors_enabled"] is False
+        assert gv["secondary_ranking_enabled"] is False
+
+    def test_navier_stokes_cht_gate_passes_and_enables_secondary_ranking(self):
+        candidates = _make_synthetic_lofo_dataset(tb_helpful=True, high_tpms_snr=True)
+        report = run_lofo_benchmark(candidates, solver_fidelity="navier_stokes_cht")
+        gv = report["gate_verdict"]
+
+        assert gv["verdict"] == "PASS"
+        assert gv["gate_passed"] is True
+        assert gv["secondary_ranking_enabled"] is True
+        assert gv["tpms_angle_descriptors_enabled"] is True
+        assert gv["w_without_minus_with_vs_baseline_3f_k"] > 0.0
+        assert gv["w_without_minus_with_vs_wetted_area_k"] > 0.0
+        assert gv["spearman_rho_delta_vs_baseline_3f"] > 0.0
+        assert gv["worst_family_regression_vs_baseline_3f_k"] == 0.0
+        assert gv["worst_family_regression_vs_wetted_area_k"] == 0.0
+        assert gv["tpms_slice_snr"]["min_snr"] > 1.0
+
+        # Secondary still defaults to disabled unless explicitly enabled
+        sel_default = select_candidates(
+            candidates[:4],
+            training_candidates=candidates[4:],
+            gate_artifact=report,
+        )
+        assert sel_default["secondary_topobridge_applied"] is False
+
+        # With passing Navier-Stokes CHT gate + explicit opt-in, secondary activates
+        sel_enabled = select_candidates(
+            candidates[:4],
+            training_candidates=candidates[4:],
+            gate_artifact=report,
+            enable_secondary_topobridge=True,
+        )
+        assert sel_enabled["secondary_topobridge_applied"] is True
+        assert sel_enabled["secondary_features_used"] == list(TOPOBRIDGE_STACK_FEATURES)
+        # Secondary selects the true lowest-hotspot candidate in the held-out family
+        best_true = min(candidates[:4], key=lambda c: c["hotspot_temp_k"])["candidate_id"]
+        assert sel_enabled["selected_top_candidate_id"] == best_true
+
+    def test_worst_family_regression_fails_gate(self):
+        # Construct reports where global W improves slightly but one family regresses
+        area_rep = {
+            "w_mean_family_regret_k": 2.0,
+            "lofo_spearman_rho": 0.80,
+            "per_family_regret": {
+                "fam_a": {"regret_k": 3.0},
+                "fam_b": {"regret_k": 1.0},
+            },
+        }
+        base_rep = {
+            "w_mean_family_regret_k": 2.0,
+            "lofo_spearman_rho": 0.82,
+            "per_family_regret": {
+                "fam_a": {"regret_k": 3.0},
+                "fam_b": {"regret_k": 1.0},
+            },
+        }
+        comb_rep = {
+            "w_mean_family_regret_k": 1.25,
+            "lofo_spearman_rho": 0.90,
+            "per_family_regret": {
+                "fam_a": {"regret_k": 1.0},  # improved by 2.0 K
+                "fam_b": {"regret_k": 1.5},  # regressed by 0.5 K -> must FAIL!
+            },
+        }
+        gv = evaluate_promotion_gate(
+            solver_fidelity="navier_stokes_cht",
+            wetted_area_report=area_rep,
+            baseline_3f_report=base_rep,
+            combined_report=comb_rep,
+            tpms_slice_snr={"theta_std_snr": 2.5, "grad_mean_snr": 2.1},
+        )
+        assert gv["worst_family_regression_vs_baseline_3f_k"] == pytest.approx(0.5)
+        assert gv["checks"]["zero_worst_family_regression_vs_baseline_3f"] is False
+        assert gv["verdict"] == "FAIL"
+        assert gv["secondary_ranking_enabled"] is False
+
+    def test_tampered_gate_artifact_is_rejected(self):
+        tampered = {
+            "verdict": "PASS",
+            "gate_passed": True,
+            "solver_fidelity": "surrogate",
+            "w_without_minus_with_vs_baseline_3f_k": 1.1,
+            "w_without_minus_with_vs_wetted_area_k": 0.5,
+            "spearman_rho_delta_vs_baseline_3f": 0.1,
+            "worst_family_regression_vs_baseline_3f_k": 0.0,
+            "worst_family_regression_vs_wetted_area_k": 0.0,
+            "tpms_slice_snr": {"theta_std_snr": 2.0, "grad_mean_snr": 2.0},
+        }
+        ok, reasons = verify_gate_artifact(tampered)
+        assert ok is False
+        assert any("solver_fidelity" in r for r in reasons)
+
+    def test_spearman_rho_known_values(self):
+        assert spearman_rho([1, 2, 3, 4], [10, 20, 30, 40]) == pytest.approx(1.0)
+        assert spearman_rho([1, 2, 3, 4], [40, 30, 20, 10]) == pytest.approx(-1.0)
+
+
+class TestCLISubcommands:
+    def _run_cli(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-m", "topobridge.cli", *args],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    def test_cli_stack_deterministic_on_real_artifact(self, tmp_path):
+        vel = REPO_ROOT / "01_diamond_velocity_field.npz"
+        prov = REPO_ROOT / "candidate01_provenance.json"
+        if not (vel.exists() and prov.exists()):
+            pytest.skip("Real Stage 4 velocity artifact not present in repo root.")
+
+        out1 = tmp_path / "stack1"
+        out2 = tmp_path / "stack2"
+
+        r1 = self._run_cli(
+            "stack",
+            "--velocity-field", str(vel),
+            "--provenance", str(prov),
+            "--slice-indices", "10,25,40",
+            "--output", str(out1),
+        )
+        r2 = self._run_cli(
+            "stack",
+            "--velocity-field", str(vel),
+            "--provenance", str(prov),
+            "--slice-indices", "10,25,40",
+            "--output", str(out2),
+        )
+        assert r1.returncode == 0, r1.stderr
+        assert r2.returncode == 0, r2.stderr
+
+        m1 = json.loads((out1 / "manifest.json").read_text(encoding="utf-8"))
+        m2 = json.loads((out2 / "manifest.json").read_text(encoding="utf-8"))
+        assert m1["stack_sha256"] == m2["stack_sha256"]
+        assert m1["bridge_run_sha256"] == m2["bridge_run_sha256"]
+
+    def test_cli_benchmark_and_select_end_to_end(self, tmp_path):
+        candidates = _make_synthetic_lofo_dataset(tb_helpful=True, high_tpms_snr=True)
+        dataset_path = tmp_path / "dataset.json"
+        dataset_path.write_text(
+            json.dumps({"solver_fidelity": "surrogate", "candidates": candidates}),
+            encoding="utf-8",
+        )
+        report_path = tmp_path / "report.json"
+
+        r_bm = self._run_cli("benchmark", str(dataset_path), "--output", str(report_path))
+        assert r_bm.returncode == 0, r_bm.stderr
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        assert report["gate_verdict"]["verdict"] == "FAIL"
+
+        sel_path = tmp_path / "selection.json"
+        r_sel = self._run_cli(
+            "select",
+            str(dataset_path),
+            "--gate-artifact", str(report_path),
+            "--enable-secondary-topobridge",
+            "--output", str(sel_path),
+        )
+        assert r_sel.returncode == 0, r_sel.stderr
+        sel = json.loads(sel_path.read_text(encoding="utf-8"))
+        assert sel["secondary_topobridge_applied"] is False
+
+        # Standalone TopoBridge selection must exit with code 2 (BLOCKED)
+        r_block_standalone = self._run_cli(
+            "select",
+            str(dataset_path),
+            "--feature-mode", "standalone_topobridge",
+        )
+        assert r_block_standalone.returncode == 2
+        assert "BLOCKED" in r_block_standalone.stderr
+
+        # Single-slice TPMS ranking must exit with code 2 (BLOCKED)
+        r_block_single = self._run_cli(
+            "select",
+            str(dataset_path),
+            "--features", "wetted_area_cm2,porosity,log10_r_h,theta_std",
+        )
+        assert r_block_single.returncode == 2
+        assert "BLOCKED" in r_block_single.stderr

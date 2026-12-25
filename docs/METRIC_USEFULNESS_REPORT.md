@@ -52,10 +52,27 @@ Based on the audit of these candidates, the current bridge-local summary metrics
 
 ---
 
-## 4. Conclusions
+## 4. Conclusions and Demotion Policy
 
-1. **Continue current metric family as software descriptors:** The metrics (`theta_std`, `grad_mean`, etc.) are implementation-complete, deterministic, and pass all gate tests (G1–G6). They should remain as the bridge's signature descriptors.
-2. **Relative ranking is slice-dependent for TPMS:** For the tested TPMS pair, inter-candidate signal is significantly smaller than intra-candidate slice sensitivity. One cannot conclude which geometry is "more complex" from a single 2D slice.
-3. **No holistic performance claims:** This audit confirms that bridge outputs describe a *specific* cross-section. They should not be used as proxies for holistic 3D coldplate performance without a stabilized, multi-slice averaging policy (outside current scope).
+1. **Single-slice metrics are demoted and blocked for 3D TPMS ranking (`VALIDATED`):**
+   - In the Stage 4 diamond audit above, single-slice `theta_std` (SNR < 0.2) and `grad_mean` (SNR < 0.3) are dominated by slice-to-slice phase noise rather than inter-candidate separation.
+   - Across 18 equal-pumping-power candidates (`benchmark_topobridge_value.json`), standalone TopoBridge descriptors predict unseen hotspot temperature poorly (LOFO MAE = 19.372 K, Spearman rho = 0.3662), while TPMS slice-to-slice SNR remains below 1.0 (`theta_std` SNR = 0.646, `grad_mean` SNR = 0.889).
+   - By contrast, simple wetted surface area (`wetted_area_cm2`) correlates strongly with hotspot temperature (Spearman rho = -0.8989) and selects the top candidate (`diamond_p3_t00`, 89.484 K) with 0.0 K gain from TopoBridge.
+   - **Hard guardrail:** Single-slice `theta_std` and `grad_mean` must NEVER rank 3D TPMS candidates, and standalone TopoBridge ranking is blocked in all automated candidate selection workflows.
+2. **Retain `transverse_max_ratio` as a numerical validity check (`VALIDATED`):**
+   - `transverse_max_ratio` (`src/topobridge/encode/field_to_signature.py`) is retained as a numerical validity check for zero-transverse-flow inputs (`< 1e-5` indicates machine-epsilon transverse noise). It is NOT a physical performance metric or vortex-charge indicator.
+3. **Primary physical baseline is mandatory (`IMPLEMENTED`):**
+   - Candidate selection MUST compute and rank candidates using the 3-feature physical baseline (`wetted_area_cm2`, `porosity`, `log10_r_h`) first, with zero dependency on single-slice TopoBridge outputs.
+4. **Multi-slice TopoBridge is demoted to a gated secondary ranker (`IMPLEMENTED` / `HYPOTHESIS`):**
+   - Multi-slice axial stack aggregation (`tb_stack_theta_std_mean`, `tb_stack_grad_mean`, `tb_stack_trans_ratio_mean`) is supported deterministically via `encode_field_stack` and `topobridge stack`, with explicit provenance metadata.
+   - Secondary multi-slice TopoBridge ranking **defaults to disabled** in all selection workflows.
+   - **Navier-Stokes CHT LOFO promotion gate criteria (ALL required before enabling secondary ranking):**
+     1. **Solver fidelity:** Evaluated on resolved **Navier-Stokes CHT** fields (`solver_fidelity == "navier_stokes_cht"`). Current surrogate-field benchmark gains (+1.099 K vs the 3-feature baseline; LOFO MAE 9.055 K -> 8.212 K; LOFO Spearman rho 0.8328 -> 0.9463) come from surrogate fields and **do NOT satisfy** the promotion gate.
+     2. **Positive global regret gain vs both baselines:** Under matched regularized regression and strict leave-one-family-out (LOFO) splits, `W(without) - W(with) > 0.0 K` against BOTH the 3-feature baseline (`wetted_area_cm2`, `porosity`, `log10_r_h`) AND `wetted_area_cm2` alone.
+     3. **Improved ranking correlation:** LOFO Spearman rho strictly improves over the 3-feature baseline.
+     4. **Zero worst-family regression:** `0.0 K` worst-family regret regression relative to both the 3-feature baseline and `wetted_area_cm2` alone.
+     5. **TPMS slice-to-slice SNR > 1.0:** After axial averaging, TPMS slice-to-slice SNR must exceed `1.0` for both `theta_std` and `grad_mean`; otherwise angle descriptors remain disabled for TPMS ranking.
+5. **Claim-tier guardrails preserved (`NOT_PROVEN`):**
+   - Bridge descriptors are geometric angle/gradient statistics only. They are NOT vortex charges, winding numbers, or TopoStream tokens, and no physical or hardware validation is claimed.
 
-**Final Action:** The bridge pipeline is frozen as a stable structural descriptor for 2D slices. We will NOT promote these metrics as 3D rankings or invent new 3D metrics, as the current 2D-slice contract is fulfilled.
+**Final Action:** Single-slice TopoBridge metrics are demoted to per-slice descriptive/validity diagnostics only. Automated candidate selection uses the 3-feature physical baseline (`wetted_area_cm2`, `porosity`, `log10_r_h`), and multi-slice TopoBridge remains disabled by default unless a Navier-Stokes CHT LOFO benchmark artifact passes every promotion gate threshold.
