@@ -1,12 +1,12 @@
-"""Tests for real Stage 4 candidate comparison — bridge output determinism and sensitivity.
+"""Tests for real Stage 4 candidate comparison — determinism and sensitivity.
 
 These tests verify that:
-1. Bridge outputs for candidate_01 and candidate_02 are each independently deterministic.
+1. Bridge outputs for candidate_01 and candidate_02 are independently deterministic.
 2. Bridge outputs DIFFER between candidates (i.e., the pipeline is sensitive to input).
 3. Key summary statistics are in documented, plausible ranges.
 4. The comparison is fully documented (slice policy, artifact paths, known differences).
 
-These tests gate advancement past "IMPLEMENTED" toward "VALIDATED" for the real-artifact path.
+These tests gate advancement past "IMPLEMENTED" toward "VALIDATED" for real artifacts.
 See CLAIM_TIERS.md.
 
 CLAIM TIERS:
@@ -26,11 +26,15 @@ from pathlib import Path
 
 import pytest
 
+from topobridge.adapters.stage4_velocity_adapter import (
+    Stage4SliceConfig,
+    load_stage4_field_bundle,
+)
+from topobridge.encode.field_to_signature import field_to_signatures
+
 # -- Locate sibling repo artifacts --
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-_BASE = (
-    _REPO_ROOT.parent / "coldplate-design-engine" / "results" / "stage4_sim_full"
-)
+_BASE = _REPO_ROOT.parent / "coldplate-design-engine" / "results" / "stage4_sim_full"
 _CAND01_VEL = _BASE / "candidate_01_diamond_2d_s1127" / "velocity_field.npz"
 _CAND01_PROV = _BASE / "candidate_01_diamond_2d_s1127" / "provenance.json"
 _CAND02_VEL = _BASE / "candidate_02_diamond_2d_s1045" / "velocity_field.npz"
@@ -38,22 +42,21 @@ _CAND02_PROV = _BASE / "candidate_02_diamond_2d_s1045" / "provenance.json"
 
 # Frozen slice policy for this comparison
 _SLICE_AXIS = "z"
-_SLICE_INDEX = 25    # midpoint of 50-voxel depth
+_SLICE_INDEX = 25  # midpoint of 50-voxel depth
 _SOLID_THRESHOLD = 1e-3
 
 requires_both = pytest.mark.skipif(
     not (
-        _CAND01_VEL.exists() and _CAND01_PROV.exists()
-        and _CAND02_VEL.exists() and _CAND02_PROV.exists()
+        _CAND01_VEL.exists()
+        and _CAND01_PROV.exists()
+        and _CAND02_VEL.exists()
+        and _CAND02_PROV.exists()
     ),
-    reason="Real Stage 4 full artifacts (cand01 + cand02) not found at expected paths"
+    reason="Real Stage 4 full artifacts (cand01 + cand02) not found at expected paths",
 )
 
-from topobridge.adapters.stage4_velocity_adapter import load_stage4_field_bundle, Stage4SliceConfig
-from topobridge.encode.field_to_signature import field_to_signatures
-
-
 # -- Helpers --
+
 
 def _load_and_encode(vel_path, prov_path):
     cfg = Stage4SliceConfig(
@@ -70,15 +73,14 @@ def _load_and_encode(vel_path, prov_path):
 
 
 def _stream_hash(output):
-    content = "\n".join(
-        json.dumps(r.to_dict(), sort_keys=True) for r in output.records
-    )
+    content = "\n".join(json.dumps(r.to_dict(), sort_keys=True) for r in output.records)
     return hashlib.sha256(content.encode()).hexdigest()
 
 
 # =========================================================================
 # Gate tests: VALIDATED tier for real-artifact comparison path
 # =========================================================================
+
 
 class TestRealCandidateComparison:
     """Comparison gate tests for candidate_01 vs candidate_02 (Stage 4 full run)."""
@@ -115,11 +117,11 @@ class TestRealCandidateComparison:
 
     @requires_both
     def test_outputs_differ_between_candidates(self):
-        """Bridge outputs for different geometry seeds must produce different stream hashes.
+        """Bridge outputs for different geometry seeds must produce different hashes.
 
         VALIDATED gate criterion (2 of 3).
-        Confirms the pipeline is sensitive to input geometry, not producing constant output.
-        NOT_PROVEN: that the hash difference reflects any physical performance difference.
+        Confirms the pipeline is sensitive to input geometry, not constant output.
+        NOT_PROVEN: that hash differences reflect physical performance differences.
         """
         _, out1 = _load_and_encode(_CAND01_VEL, _CAND01_PROV)
         _, out2 = _load_and_encode(_CAND02_VEL, _CAND02_PROV)
@@ -153,8 +155,10 @@ class TestRealCandidateComparison:
 
         assert len(differing) > 0, (
             f"No summary stat differs between candidates — unexpected.\n"
-            f"s1127: n_active={s1['n_active_pixels']}, theta_std={s1['theta_stats']['std_rad']:.5f}\n"
-            f"s1045: n_active={s2['n_active_pixels']}, theta_std={s2['theta_stats']['std_rad']:.5f}"
+            f"s1127: n_active={s1['n_active_pixels']}, "
+            f"theta_std={s1['theta_stats']['std_rad']:.5f}\n"
+            f"s1045: n_active={s2['n_active_pixels']}, "
+            f"theta_std={s2['theta_stats']['std_rad']:.5f}"
         )
 
     @requires_both
@@ -169,7 +173,7 @@ class TestRealCandidateComparison:
         sha1 = bundle1.provenance.source_commit
         sha2 = bundle2.provenance.source_commit
         assert sha1 == sha2, (
-            f"Candidates have different source git SHAs — comparison may be confounded.\n"
+            f"Candidates have different source git SHAs — comparison may confound.\n"
             f"cand01: {sha1}\ncand02: {sha2}"
         )
 
@@ -210,6 +214,7 @@ class TestRealCandidateComparison:
         _, out1 = _load_and_encode(_CAND01_VEL, _CAND01_PROV)
         _, out2 = _load_and_encode(_CAND02_VEL, _CAND02_PROV)
         import math
+
         ts1 = out1.summary["theta_stats"]["std_rad"]
         ts2 = out2.summary["theta_stats"]["std_rad"]
         assert 0 < ts1 < math.pi, f"cand01 theta_std {ts1:.4f} outside (0, pi)"
@@ -225,12 +230,18 @@ class TestRealCandidateComparison:
 
     @requires_both
     def test_record_keys_are_valid_schema(self):
-        """Every record must contain the expected bridge_signature_stream schema keys."""
+        """Every record must contain the bridge_signature_stream schema keys."""
         _, out1 = _load_and_encode(_CAND01_VEL, _CAND01_PROV)
         required_keys = {
-            "schema_version", "bridge_schema_id", "record_id",
-            "i", "j", "is_solid", "is_low_signal",
-            "theta_bridge", "magnitude",
+            "schema_version",
+            "bridge_schema_id",
+            "record_id",
+            "i",
+            "j",
+            "is_solid",
+            "is_low_signal",
+            "theta_bridge",
+            "magnitude",
         }
         for rec in out1.records[:10]:
             d = rec.to_dict()
@@ -249,16 +260,20 @@ class TestRealCandidateComparison:
 # G5/G6 gate tests: upstream control artifacts
 # =========================================================================
 
-_CTRL_BASE = _REPO_ROOT.parent / "coldplate-design-engine" / "results" / "stage4_sim_full"
-_UNIFORM_VEL  = _CTRL_BASE / "baseline_uniform_channel_ctrl" / "velocity_field.npz"
+_CTRL_BASE = (
+    _REPO_ROOT.parent / "coldplate-design-engine" / "results" / "stage4_sim_full"
+)
+_UNIFORM_VEL = _CTRL_BASE / "baseline_uniform_channel_ctrl" / "velocity_field.npz"
 _UNIFORM_PROV = _CTRL_BASE / "baseline_uniform_channel_ctrl" / "provenance.json"
-_OBS_VEL      = _CTRL_BASE / "baseline_single_obstruction_ctrl" / "velocity_field.npz"
-_OBS_PROV     = _CTRL_BASE / "baseline_single_obstruction_ctrl" / "provenance.json"
+_OBS_VEL = _CTRL_BASE / "baseline_single_obstruction_ctrl" / "velocity_field.npz"
+_OBS_PROV = _CTRL_BASE / "baseline_single_obstruction_ctrl" / "provenance.json"
 
 requires_controls = pytest.mark.skipif(
     not (
-        _UNIFORM_VEL.exists() and _UNIFORM_PROV.exists()
-        and _OBS_VEL.exists() and _OBS_PROV.exists()
+        _UNIFORM_VEL.exists()
+        and _UNIFORM_PROV.exists()
+        and _OBS_VEL.exists()
+        and _OBS_PROV.exists()
     ),
     reason=(
         "Control artifacts not found. Run:"
@@ -278,11 +293,11 @@ class TestControlGates:
       Correct G5 gate: transverse_max_ratio < 1e-5 AND n_low_signal == n_total.
 
     G6 (Positive Control): Single central solid obstruction in otherwise open channel.
-      Flow must route around the obstruction, generating real transverse vx/vy components.
+      Flow must route around the obstruction, generating real transverse vx/vy flow.
       theta_std > 0 and substantially > uniform channel (which has n_active=0).
 
     CLAIM TIERS:
-      VALIDATED (gated here): bridge correctly classifies zero-transverse-flow as low-signal
+      VALIDATED (gated here): bridge classifies zero-transverse-flow as low-signal
       NOT_PROVEN: that theta_std magnitude has any physical interpretation
       NOT_PROVEN: that these controls represent real coldplate performance
     """
@@ -293,7 +308,7 @@ class TestControlGates:
         bundle, output = _load_and_encode(_UNIFORM_VEL, _UNIFORM_PROV)
         assert bundle is not None
         assert output is not None
-        assert len(output.records) == 2500  # 50×50
+        assert len(output.records) == 2500  # 50x50
 
     @requires_controls
     def test_g5_uniform_channel_has_zero_solid(self):
@@ -332,7 +347,7 @@ class TestControlGates:
         """G5 gate: all non-solid pixels in the uniform channel must be low-signal.
 
         The absolute floor in field_to_signatures (1e-6 m/s) must catch the
-        entire uniform channel transverse field (~1e-9 m/s) and mark it all as low-signal,
+        entire uniform channel transverse field (~1e-9 m/s) and mark it low-signal,
         leaving n_active_pixels = 0 and theta_std = 0.0 (undefined).
         """
         _, output = _load_and_encode(_UNIFORM_VEL, _UNIFORM_PROV)
@@ -340,7 +355,8 @@ class TestControlGates:
         n_fluid = s["n_total_pixels"] - s["n_solid_pixels"]
         assert s["n_low_signal_pixels"] == n_fluid, (
             f"G5: expected all {n_fluid} fluid pixels to be low-signal, "
-            f"got n_low_signal={s['n_low_signal_pixels']}, n_active={s['n_active_pixels']}"
+            f"got n_low_signal={s['n_low_signal_pixels']}, "
+            f"n_active={s['n_active_pixels']}"
         )
         assert s["n_active_pixels"] == 0, (
             f"G5: uniform channel should have n_active=0, got {s['n_active_pixels']}"
@@ -353,7 +369,9 @@ class TestControlGates:
         _, out2 = _load_and_encode(_UNIFORM_VEL, _UNIFORM_PROV)
         h1 = _stream_hash(out1)
         h2 = _stream_hash(out2)
-        assert h1 == h2, f"G5: uniform channel is non-deterministic: {h1[:16]} vs {h2[:16]}"
+        assert h1 == h2, (
+            f"G5: uniform channel is non-deterministic: {h1[:16]} vs {h2[:16]}"
+        )
 
     @requires_controls
     def test_g6_obstruction_loads_without_error(self):
@@ -368,7 +386,7 @@ class TestControlGates:
         """G6 control: obstruction geometry must detect solid pixels.
 
         The ~2.4% central obstruction block must be detected by velocity thresholding.
-        NOT_PROVEN: that the solid pixel count matches the exact geometric solid fraction.
+        NOT_PROVEN: that the solid pixel count matches the exact geometric fraction.
         """
         _, output = _load_and_encode(_OBS_VEL, _OBS_PROV)
         s = output.summary
@@ -399,19 +417,20 @@ class TestControlGates:
 
         Uniform channel: n_active=0, theta_std=0.0 (all low-signal by floor rule).
         Obstruction: must have theta_std > 0.1 rad to pass.
-        This tests that the bridge distinguishes a structured geometry from a null field.
+        This tests that the bridge distinguishes structured geometry from a null field.
 
         NOT_PROVEN: that the magnitude of theta_std reflects any hydraulic property.
         """
         _, out_uniform = _load_and_encode(_UNIFORM_VEL, _UNIFORM_PROV)
-        _, out_obs     = _load_and_encode(_OBS_VEL, _OBS_PROV)
+        _, out_obs = _load_and_encode(_OBS_VEL, _OBS_PROV)
 
         std_uniform = out_uniform.summary["theta_stats"]["std_rad"]
-        std_obs     = out_obs.summary["theta_stats"]["std_rad"]
+        std_obs = out_obs.summary["theta_stats"]["std_rad"]
 
         assert std_obs > std_uniform + 0.1, (
-            f"G6: obstruction theta_std ({std_obs:.4f}) is NOT > uniform ({std_uniform:.4f}) + 0.1. "
-            f"Bridge cannot distinguish the obstruction geometry from the null-signal baseline."
+            f"G6: obstruction theta_std ({std_obs:.4f}) is NOT > "
+            f"uniform ({std_uniform:.4f}) + 0.1. "
+            f"Bridge cannot distinguish the obstruction geometry from null baseline."
         )
 
     @requires_controls

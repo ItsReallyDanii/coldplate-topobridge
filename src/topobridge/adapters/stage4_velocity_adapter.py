@@ -1,6 +1,6 @@
-"""Stage 4 simulation adapter — reads velocity_field.npz from coldplate-design-engine Stage 4 results.
+"""Stage 4 simulation adapter — reads velocity_field.npz from coldplate-design-engine.
 
-This adapter is READ-ONLY. It does NOT import any coldplate-design-engine Python modules.
+This adapter is READ-ONLY. It does NOT import coldplate-design-engine Python modules.
 It reads emitted artifact files only.
 
 Physical setting (from solver.py audit):
@@ -21,7 +21,7 @@ NOTE — solid detection:
   velocity magnitude. This is confirmed by:
     solid count = 55601 of 125000 = 0.444808 fraction
     porosity = 0.555192, so fluid fraction = 0.555192 — matches 69399/125000
-  solid_threshold is intentionally set conservatively at 1e-3 × max_mag.
+  solid_threshold is intentionally set conservatively at 1e-3 x max_mag.
   This is documented as NOT_PROVEN for absolute accuracy.
 
 CLAIM TIERS for this adapter:
@@ -33,10 +33,8 @@ CLAIM TIERS for this adapter:
 
 import hashlib
 import json
-import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Dict, Any, Tuple
 
 import numpy as np
 
@@ -55,13 +53,15 @@ class Stage4SliceConfig:
         provenance_path: Path to provenance.json sidecar
         slice_axis: Axis to slice along. 'z' = cross-section perpendicular to flow.
         slice_index: Index along slice_axis. None = mid-point.
-        solid_threshold_fraction: Fraction of max magnitude below which pixels are solid.
+        solid_threshold_fraction: Fraction of max magnitude below which pixels are
+            flagged solid.
         include_axial_as_scalar: If True, vz slice is passed as optional scalar.
     """
+
     velocity_field_path: str
     provenance_path: str
-    slice_axis: str = "z"          # 'x', 'y', or 'z'
-    slice_index: Optional[int] = None  # None = midpoint
+    slice_axis: str = "z"  # 'x', 'y', or 'z'
+    slice_index: int | None = None  # None = midpoint
     solid_threshold_fraction: float = _SOLID_DETECTION_FRACTION
     include_axial_as_scalar: bool = True
 
@@ -111,7 +111,9 @@ def load_stage4_field_bundle(config: Stage4SliceConfig) -> FieldBundle:
     vz_3d = data["vz"].astype(np.float64)
 
     if vx_3d.ndim != 3:
-        raise ValueError(f"Expected 3D arrays in velocity_field.npz, got shape {vx_3d.shape}")
+        raise ValueError(
+            f"Expected 3D arrays in velocity_field.npz, got shape {vx_3d.shape}"
+        )
     if vy_3d.shape != vx_3d.shape or vz_3d.shape != vx_3d.shape:
         raise ValueError("vx, vy, vz must all have the same shape")
 
@@ -128,7 +130,7 @@ def load_stage4_field_bundle(config: Stage4SliceConfig) -> FieldBundle:
         sidx = config.slice_index if config.slice_index is not None else mid
         _check_slice_index(sidx, dim_size, "z")
         # Slice: take vx[:, :, sidx] → shape (nx, ny) — treat as (ny, nx) for bridge
-        u_2d = vx_3d[:, :, sidx].T   # (ny, nx)  [transpose so rows=y, cols=x]
+        u_2d = vx_3d[:, :, sidx].T  # (ny, nx)  [transpose so rows=y, cols=x]
         v_2d = vy_3d[:, :, sidx].T
         scalar_2d = vz_3d[:, :, sidx].T if config.include_axial_as_scalar else None
         grid_ny, grid_nx = u_2d.shape
@@ -137,8 +139,8 @@ def load_stage4_field_bundle(config: Stage4SliceConfig) -> FieldBundle:
         mid = ny // 2
         sidx = config.slice_index if config.slice_index is not None else mid
         _check_slice_index(sidx, dim_size, "y")
-        u_2d = vx_3d[:, sidx, :].T   # (nz, nx)
-        v_2d = vz_3d[:, sidx, :].T   # use vz as v in xz-plane
+        u_2d = vx_3d[:, sidx, :].T  # (nz, nx)
+        v_2d = vz_3d[:, sidx, :].T  # use vz as v in xz-plane
         scalar_2d = vy_3d[:, sidx, :].T if config.include_axial_as_scalar else None
         grid_ny, grid_nx = u_2d.shape
     elif ax == "x":
@@ -146,7 +148,7 @@ def load_stage4_field_bundle(config: Stage4SliceConfig) -> FieldBundle:
         mid = nx // 2
         sidx = config.slice_index if config.slice_index is not None else mid
         _check_slice_index(sidx, dim_size, "x")
-        u_2d = vy_3d[sidx, :, :].T   # (nz, ny)
+        u_2d = vy_3d[sidx, :, :].T  # (nz, ny)
         v_2d = vz_3d[sidx, :, :].T
         scalar_2d = vx_3d[sidx, :, :].T if config.include_axial_as_scalar else None
         grid_ny, grid_nx = u_2d.shape
@@ -191,7 +193,7 @@ def _parse_stage4_provenance(
     Maps stage4 fields to bridge field contract provenance schema.
     All field name mappings are explicit — no assumptions about semantics.
     """
-    with open(prov_path, "r", encoding="utf-8") as f:
+    with open(prov_path, encoding="utf-8") as f:
         raw = json.load(f)
 
     git_sha = raw.get("git_sha")

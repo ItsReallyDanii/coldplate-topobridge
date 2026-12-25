@@ -7,7 +7,6 @@ import json
 import sys
 from pathlib import Path
 
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _EXPERIMENT_ROOT = REPO_ROOT / "experiments" / "multi_slice_3d_critic"
 
@@ -15,7 +14,9 @@ _EXPERIMENT_ROOT = REPO_ROOT / "experiments" / "multi_slice_3d_critic"
 # This prevents a previously imported analytical_2d_critic version of
 # run_demo / extract_descriptors from shadowing this experiment's version.
 _EXPERIMENT_LOCAL_NAMES = [
-    "run_demo", "generate_stack", "extract_descriptors",
+    "run_demo",
+    "generate_stack",
+    "extract_descriptors",
 ]
 for _name in _EXPERIMENT_LOCAL_NAMES:
     sys.modules.pop(_name, None)
@@ -28,10 +29,10 @@ if _exp_str in sys.path:
 sys.path.insert(0, _exp_str)
 
 from run_demo import run_demo  # noqa: E402 — must follow path fixup
+
 from topobridge.adapters import stage4_velocity_adapter  # noqa: E402
 
-
-# Reduced runtime grid; ordering and recommendation must still match the documented lane.
+# Reduced runtime grid; ordering and recommendation must match the documented lane.
 TEST_NX = 24
 TEST_NY = 16
 TEST_N_SLICES = 3
@@ -46,7 +47,7 @@ def _sha256(path: Path) -> str:
 
 
 def _load_json(path: Path):
-    with open(path, "r", encoding="utf-8") as handle:
+    with open(path, encoding="utf-8") as handle:
         return json.load(handle)
 
 
@@ -97,19 +98,43 @@ def test_multi_slice_3d_critic_demo_is_deterministic_and_separable(tmp_path):
             npz_b = out_b / "fields" / case_id / f"{slice_id}.npz"
             assert _sha256(npz_a) == _sha256(npz_b)
 
-            summary_a = _load_json(out_a / "results" / case_id / "slices" / slice_id / "summary.json")
-            summary_b = _load_json(out_b / "results" / case_id / "slices" / slice_id / "summary.json")
+            summary_a = _load_json(
+                out_a / "results" / case_id / "slices" / slice_id / "summary.json"
+            )
+            summary_b = _load_json(
+                out_b / "results" / case_id / "slices" / slice_id / "summary.json"
+            )
             descriptor_a = _load_json(
-                out_a / "results" / case_id / "slices" / slice_id / "descriptor_summary.json"
+                out_a
+                / "results"
+                / case_id
+                / "slices"
+                / slice_id
+                / "descriptor_summary.json"
             )
             descriptor_b = _load_json(
-                out_b / "results" / case_id / "slices" / slice_id / "descriptor_summary.json"
+                out_b
+                / "results"
+                / case_id
+                / "slices"
+                / slice_id
+                / "descriptor_summary.json"
             )
             field_contract_a = _load_json(
-                out_a / "results" / case_id / "slices" / slice_id / "field_contract.json"
+                out_a
+                / "results"
+                / case_id
+                / "slices"
+                / slice_id
+                / "field_contract.json"
             )
             field_contract_b = _load_json(
-                out_b / "results" / case_id / "slices" / slice_id / "field_contract.json"
+                out_b
+                / "results"
+                / case_id
+                / "slices"
+                / slice_id
+                / "field_contract.json"
             )
 
             assert summary_a == summary_b
@@ -117,14 +142,22 @@ def test_multi_slice_3d_critic_demo_is_deterministic_and_separable(tmp_path):
             assert field_contract_a["input_sha256"] == field_contract_b["input_sha256"]
             assert descriptor_a["provenance_class"] == provenance_class
 
-            sig_a = out_a / "results" / case_id / "slices" / slice_id / "signatures.jsonl"
-            sig_b = out_b / "results" / case_id / "slices" / slice_id / "signatures.jsonl"
+            sig_a = (
+                out_a / "results" / case_id / "slices" / slice_id / "signatures.jsonl"
+            )
+            sig_b = (
+                out_b / "results" / case_id / "slices" / slice_id / "signatures.jsonl"
+            )
             assert _sha256(sig_a) == _sha256(sig_b)
 
 
-def test_multi_slice_3d_critic_demo_does_not_depend_on_stage4_files(tmp_path, monkeypatch):
+def test_multi_slice_3d_critic_demo_does_not_depend_on_stage4_files(
+    tmp_path, monkeypatch
+):
     def _unexpected_stage4_call(*args, **kwargs):
-        raise AssertionError("Stage 4 adapter should not be used by the multi-slice sandbox.")
+        raise AssertionError(
+            "Stage 4 adapter should not be used by the multi-slice sandbox."
+        )
 
     monkeypatch.setattr(
         stage4_velocity_adapter,
@@ -137,9 +170,15 @@ def test_multi_slice_3d_critic_demo_does_not_depend_on_stage4_files(tmp_path, mo
     assert critic["sandbox_status"] == "EXPERIMENTAL_SANDBOX"
     assert critic["what_this_is"].startswith("A stack of 2D slices")
     for row in critic["case_summaries"]:
-        assert row["provenance_class"] in {"EXACT_ANALYTIC", "SYNTHETIC", "QUASI_ANALYTICAL"}
+        assert row["provenance_class"] in {
+            "EXACT_ANALYTIC",
+            "SYNTHETIC",
+            "QUASI_ANALYTICAL",
+        }
 
     for case_id in ("straight_stack", "obstruction_stack", "constriction_stack"):
-        manifest = _load_json(tmp_path / "run" / "fields" / case_id / "stack_manifest.json")
+        manifest = _load_json(
+            tmp_path / "run" / "fields" / case_id / "stack_manifest.json"
+        )
         assert manifest["source_stage"] == "experimental_multi_slice_3d_critic"
         assert "stage4" not in json.dumps(manifest).lower()

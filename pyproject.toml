@@ -13,7 +13,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7.4", "pytest-cov"]
+dev = ["pytest>=7.4", "pytest-cov", "ruff>=0.11", "pre-commit>=3.7"]
 
 [project.scripts]
 topobridge = "topobridge.cli:main"
@@ -24,3 +24,22 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-v"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 88
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "I",
+    "UP",
+    "B",
+    "BLE",
+    "PLW1510",
+    "S110",
+    "SIM",
+    "FURB",
+    "RUF",
+]

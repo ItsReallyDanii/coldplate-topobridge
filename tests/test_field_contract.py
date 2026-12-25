@@ -10,7 +10,6 @@ Tests:
 """
 
 import json
-import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -19,19 +18,25 @@ import pytest
 # We need jsonschema available for schema tests
 try:
     import jsonschema
+
     JSONSCHEMA_AVAILABLE = True
 except ImportError:
     JSONSCHEMA_AVAILABLE = False
 
 
-from topobridge.adapters.coldplate_field_loader import load_field_bundle, FieldBundle
+from topobridge.adapters.coldplate_field_loader import load_field_bundle
 from topobridge.encode.field_to_signature import field_to_signatures
-from topobridge.io.schema_validate import validate_field_frame, validate_signature_record
-
+from topobridge.io.schema_validate import (
+    validate_field_frame,
+    validate_signature_record,
+)
 
 # --- Fixtures ---
 
-def _write_npz_and_meta(tmp_path: Path, u, v, solid_mask, scalar=None, meta_overrides=None):
+
+def _write_npz_and_meta(
+    tmp_path: Path, u, v, solid_mask, scalar=None, meta_overrides=None
+):
     """Helper: write .npz + .meta.json to tmp_path, return (npz_path, meta_path)."""
     npz_path = tmp_path / "test_field.npz"
     if scalar is not None:
@@ -87,12 +92,13 @@ def _make_swirl_field(ny=16, nx=16):
 
 # --- Schema validation tests ---
 
+
 @pytest.mark.skipif(not JSONSCHEMA_AVAILABLE, reason="jsonschema not installed")
 class TestFieldFrameSchemaValidation:
     def test_valid_record_passes(self, tmp_path):
         ny, nx = 8, 8
         u, v, solid_mask = _make_uniform_field(ny, nx)
-        npz_path, meta_path = _write_npz_and_meta(tmp_path, u, v, solid_mask)
+        npz_path, _meta_path = _write_npz_and_meta(tmp_path, u, v, solid_mask)
         bundle = load_field_bundle(str(npz_path))
         output = field_to_signatures(bundle)
 
@@ -119,7 +125,7 @@ class TestFieldFrameSchemaValidation:
             "bridge_schema_id": "bridge_field_frame",
             # missing input_file, input_sha256, etc.
         }
-        with pytest.raises(Exception):  # jsonschema.ValidationError
+        with pytest.raises(jsonschema.ValidationError):
             validate_field_frame(record)
 
     def test_wrong_sha256_format_fails(self):
@@ -146,7 +152,7 @@ class TestFieldFrameSchemaValidation:
             "low_signal_threshold": 0.01,
             "magnitude_stats": {"mean": 1.0, "std": 0.0, "min": 1.0, "max": 1.0},
         }
-        with pytest.raises(Exception):
+        with pytest.raises(jsonschema.ValidationError):
             validate_field_frame(record)
 
     def test_valid_signature_record_passes(self, tmp_path):
@@ -178,6 +184,7 @@ class TestFieldFrameSchemaValidation:
 
 # --- Loader validation tests ---
 
+
 class TestLoaderValidation:
     def test_shape_mismatch_raises(self, tmp_path):
         ny, nx = 8, 8
@@ -189,9 +196,12 @@ class TestLoaderValidation:
         meta_path = tmp_path / "bad.meta.json"
         meta = {
             "schema_version": "1.0.0",
-            "source_repo": "r", "source_stage": "s",
-            "source_artifact": "a", "preprocessing": [],
-            "grid_nx": nx, "grid_ny": ny,
+            "source_repo": "r",
+            "source_stage": "s",
+            "source_artifact": "a",
+            "preprocessing": [],
+            "grid_nx": nx,
+            "grid_ny": ny,
             "field_frozen_at": "2026-03-10T17:00:00Z",
         }
         with open(meta_path, "w") as f:
@@ -233,12 +243,19 @@ class TestLoaderValidation:
         np.savez(str(npz_path), u=np.ones((ny, nx)))  # missing v, solid_mask
         meta_path = tmp_path / "nokeys.meta.json"
         with open(meta_path, "w") as f:
-            json.dump({
-                "schema_version": "1.0.0", "source_repo": "r",
-                "source_stage": "s", "source_artifact": "a",
-                "preprocessing": [], "grid_nx": nx, "grid_ny": ny,
-                "field_frozen_at": "2026-03-10T17:00:00Z",
-            }, f)
+            json.dump(
+                {
+                    "schema_version": "1.0.0",
+                    "source_repo": "r",
+                    "source_stage": "s",
+                    "source_artifact": "a",
+                    "preprocessing": [],
+                    "grid_nx": nx,
+                    "grid_ny": ny,
+                    "field_frozen_at": "2026-03-10T17:00:00Z",
+                },
+                f,
+            )
         with pytest.raises(ValueError, match="'v'"):
             load_field_bundle(str(npz_path))
 

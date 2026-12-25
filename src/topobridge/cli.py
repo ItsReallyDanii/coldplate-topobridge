@@ -3,7 +3,8 @@
 Usage:
     python -m topobridge.cli run <artifact.npz> --output <dir> [options]
     python -m topobridge.cli validate <output_dir_or_manifest.json>
-    python -m topobridge.cli stage4 <velocity_field.npz> <provenance.json> --output <dir> [options]
+    python -m topobridge.cli stage4 <velocity_field.npz> <provenance.json> \
+        --output <dir> [options]
 
 IMPLEMENTED: run + validate + stage4 subcommands.
 NOT_PROVEN: any physical interpretation of outputs.
@@ -14,13 +15,14 @@ import json
 import sys
 from pathlib import Path
 
-import numpy as np
-
 from topobridge.adapters.coldplate_field_loader import load_field_bundle
-from topobridge.adapters.stage4_velocity_adapter import load_stage4_field_bundle, Stage4SliceConfig
+from topobridge.adapters.stage4_velocity_adapter import (
+    Stage4SliceConfig,
+    load_stage4_field_bundle,
+)
 from topobridge.encode.field_to_signature import field_to_signatures
+from topobridge.io.provenance import build_manifest, build_run_provenance
 from topobridge.io.schema_validate import validate_bundle_dir
-from topobridge.io.provenance import build_run_provenance, build_manifest
 
 
 def cmd_run(args) -> int:
@@ -46,12 +48,17 @@ def cmd_run(args) -> int:
         print(f"ESCALATE: Field loading failed: {e}", file=sys.stderr)
         return 1
 
-    print(f"[bridge:run] Loaded field: shape={bundle.shape}, sha256={bundle.input_sha256[:12]}...")
+    print(
+        f"[bridge:run] Loaded field: shape={bundle.shape}, "
+        f"sha256={bundle.input_sha256[:12]}..."
+    )
 
     # Step 2: Encode to signature stream
     try:
-        encoder_output = field_to_signatures(bundle, low_signal_threshold_fraction=threshold)
-    except Exception as e:
+        encoder_output = field_to_signatures(
+            bundle, low_signal_threshold_fraction=threshold
+        )
+    except (ValueError, TypeError, KeyError, ArithmeticError, RuntimeError) as e:
         print(f"ESCALATE: Encoding failed: {e}", file=sys.stderr)
         return 1
 
@@ -102,8 +109,10 @@ def cmd_run(args) -> int:
 
     # --- signatures.jsonl ---
     with open(output_dir / "signatures.jsonl", "w", encoding="utf-8") as f:
-        for rec in encoder_output.records:
-            f.write(json.dumps(rec.to_dict(), sort_keys=True) + "\n")
+        f.writelines(
+            json.dumps(rec.to_dict(), sort_keys=True) + "\n"
+            for rec in encoder_output.records
+        )
 
     # --- summary.json ---
     with open(output_dir / "summary.json", "w", encoding="utf-8") as f:
@@ -162,7 +171,6 @@ def cmd_validate(args) -> int:
         return 1
 
 
-
 def cmd_stage4(args) -> int:
     """Run bridge pipeline on a Stage 4 coldplate-design-engine velocity artifact.
 
@@ -206,8 +214,10 @@ def cmd_stage4(args) -> int:
 
     # Step 2: Encode
     try:
-        encoder_output = field_to_signatures(bundle, low_signal_threshold_fraction=args.low_signal_threshold)
-    except Exception as e:
+        encoder_output = field_to_signatures(
+            bundle, low_signal_threshold_fraction=args.low_signal_threshold
+        )
+    except (ValueError, TypeError, KeyError, ArithmeticError, RuntimeError) as e:
         print(f"ESCALATE: Encoding failed: {e}", file=sys.stderr)
         return 1
 
@@ -256,8 +266,10 @@ def cmd_stage4(args) -> int:
         json.dump(field_contract, f, indent=2, sort_keys=True)
 
     with open(output_dir / "signatures.jsonl", "w", encoding="utf-8") as f:
-        for rec in encoder_output.records:
-            f.write(json.dumps(rec.to_dict(), sort_keys=True) + "\n")
+        f.writelines(
+            json.dumps(rec.to_dict(), sort_keys=True) + "\n"
+            for rec in encoder_output.records
+        )
 
     with open(output_dir / "summary.json", "w", encoding="utf-8") as f:
         json.dump(encoder_output.summary, f, indent=2, sort_keys=True)
@@ -299,17 +311,22 @@ def make_parser() -> argparse.ArgumentParser:
     run_p = sub.add_parser("run", help="Run bridge pipeline on a field artifact")
     run_p.add_argument("artifact", help="Path to .npz field artifact")
     run_p.add_argument(
-        "--output", "-o", required=True,
-        help="Output directory for artifact bundle"
+        "--output", "-o", required=True, help="Output directory for artifact bundle"
     )
     run_p.add_argument(
-        "--sidecar", default=None,
-        help="Path to .meta.json provenance sidecar (default: auto-detected)"
+        "--sidecar",
+        default=None,
+        help="Path to .meta.json provenance sidecar (default: auto-detected)",
     )
     run_p.add_argument(
-        "--low-signal-threshold", type=float, default=0.01,
+        "--low-signal-threshold",
+        type=float,
+        default=0.01,
         dest="low_signal_threshold",
-        help="Fraction of max magnitude below which pixels are flagged low-signal (default: 0.01)"
+        help=(
+            "Fraction of max magnitude below which pixels are flagged "
+            "low-signal (default: 0.01)"
+        ),
     )
 
     # validate subcommand
@@ -332,29 +349,42 @@ def make_parser() -> argparse.ArgumentParser:
     s4_p.add_argument("provenance", help="Path to provenance.json sidecar")
     s4_p.add_argument("--output", "-o", required=True, help="Output directory")
     s4_p.add_argument(
-        "--slice-axis", default="z", choices=["x", "y", "z"],
+        "--slice-axis",
+        default="z",
+        choices=["x", "y", "z"],
         dest="slice_axis",
-        help="Axis to slice: 'z'=cross-section ⊥ flow (default), 'x'/'y'=other planes"
+        help="Axis to slice: 'z'=cross-section ⊥ flow (default), 'x'/'y'=other planes",
     )
     s4_p.add_argument(
-        "--slice-index", type=int, default=None,
+        "--slice-index",
+        type=int,
+        default=None,
         dest="slice_index",
-        help="Index along slice axis (default: midpoint)"
+        help="Index along slice axis (default: midpoint)",
     )
     s4_p.add_argument(
-        "--solid-threshold", type=float, default=1e-3,
+        "--solid-threshold",
+        type=float,
+        default=1e-3,
         dest="solid_threshold",
-        help="Fraction of max velocity magnitude below which pixels are flagged solid (default: 1e-3)"
+        help=(
+            "Fraction of max velocity magnitude below which pixels are flagged "
+            "solid (default: 1e-3)"
+        ),
     )
     s4_p.add_argument(
-        "--include-axial-scalar", action="store_true", default=True,
+        "--include-axial-scalar",
+        action="store_true",
+        default=True,
         dest="include_axial_scalar",
-        help="Include axial velocity (vz when slicing z) as optional scalar field"
+        help="Include axial velocity (vz when slicing z) as optional scalar field",
     )
     s4_p.add_argument(
-        "--low-signal-threshold", type=float, default=0.01,
+        "--low-signal-threshold",
+        type=float,
+        default=0.01,
         dest="low_signal_threshold",
-        help="Bridge low-signal threshold (fraction of max magnitude, default: 0.01)"
+        help="Bridge low-signal threshold (fraction of max magnitude, default: 0.01)",
     )
 
     return parser

@@ -6,7 +6,6 @@ import json
 import sys
 from pathlib import Path
 
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _EXPERIMENT_ROOT = REPO_ROOT / "experiments" / "multi_slice_3d_critic"
 
@@ -15,7 +14,10 @@ _EXPERIMENT_ROOT = REPO_ROOT / "experiments" / "multi_slice_3d_critic"
 # extract_descriptors from shadowing this experiment's version, and prevents
 # a stale run_demo from another experiment from being resolved by run_robustness.
 _EXPERIMENT_LOCAL_NAMES = [
-    "run_demo", "run_robustness", "generate_stack", "extract_descriptors",
+    "run_demo",
+    "run_robustness",
+    "generate_stack",
+    "extract_descriptors",
 ]
 for _name in _EXPERIMENT_LOCAL_NAMES:
     sys.modules.pop(_name, None)
@@ -29,7 +31,6 @@ sys.path.insert(0, _exp_str)
 
 from generate_stack import PerturbationConfig  # noqa: E402 — must follow path fixup
 from run_robustness import RobustnessVariant, run_robustness_pass  # noqa: E402
-
 
 TEST_VARIANTS = [
     RobustnessVariant(
@@ -82,7 +83,7 @@ TEST_VARIANTS = [
 
 
 def _load_json(path: Path):
-    with open(path, "r", encoding="utf-8") as handle:
+    with open(path, encoding="utf-8") as handle:
         return json.load(handle)
 
 

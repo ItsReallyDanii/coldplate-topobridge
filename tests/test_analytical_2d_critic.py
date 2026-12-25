@@ -7,7 +7,6 @@ import json
 import sys
 from pathlib import Path
 
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _EXPERIMENT_ROOT = REPO_ROOT / "experiments" / "analytical_2d_critic"
 
@@ -37,7 +36,7 @@ def _sha256(path: Path) -> str:
 
 
 def _load_json(path: Path):
-    with open(path, "r", encoding="utf-8") as handle:
+    with open(path, encoding="utf-8") as handle:
         return json.load(handle)
 
 
@@ -72,10 +71,18 @@ def test_analytical_2d_critic_demo_is_deterministic_and_distinct(tmp_path):
 
         summary_a = _load_json(out_a / "results" / case_id / "summary.json")
         summary_b = _load_json(out_b / "results" / case_id / "summary.json")
-        descriptor_a = _load_json(out_a / "results" / case_id / "descriptor_summary.json")
-        descriptor_b = _load_json(out_b / "results" / case_id / "descriptor_summary.json")
-        field_contract_a = _load_json(out_a / "results" / case_id / "field_contract.json")
-        field_contract_b = _load_json(out_b / "results" / case_id / "field_contract.json")
+        descriptor_a = _load_json(
+            out_a / "results" / case_id / "descriptor_summary.json"
+        )
+        descriptor_b = _load_json(
+            out_b / "results" / case_id / "descriptor_summary.json"
+        )
+        field_contract_a = _load_json(
+            out_a / "results" / case_id / "field_contract.json"
+        )
+        field_contract_b = _load_json(
+            out_b / "results" / case_id / "field_contract.json"
+        )
 
         assert summary_a == summary_b
         assert descriptor_a == descriptor_b
@@ -89,5 +96,13 @@ def test_analytical_2d_critic_demo_is_deterministic_and_distinct(tmp_path):
         sig_b = out_b / "results" / case_id / "signatures.jsonl"
         assert _sha256(sig_a) == _sha256(sig_b)
 
-    assert theta_std["straight_channel"] < theta_std["single_obstruction"] < theta_std["constricted_channel"]
-    assert deflection["straight_channel"] < deflection["single_obstruction"] < deflection["constricted_channel"]
+    assert (
+        theta_std["straight_channel"]
+        < theta_std["single_obstruction"]
+        < theta_std["constricted_channel"]
+    )
+    assert (
+        deflection["straight_channel"]
+        < deflection["single_obstruction"]
+        < deflection["constricted_channel"]
+    )

@@ -10,14 +10,14 @@ All coldplate-engine artifact schemas are reproduced locally via docs/FIELD_CONT
 import hashlib
 import json
 import subprocess
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Optional, Dict, Any, Tuple
+from typing import Any
 
 import numpy as np
 
-
 # --- Data structures ---
+
 
 @dataclass
 class FieldProvenance:
@@ -25,6 +25,7 @@ class FieldProvenance:
 
     All fields here correspond to docs/FIELD_CONTRACT.md §3.1.
     """
+
     schema_version: str
     source_repo: str
     source_stage: str
@@ -32,12 +33,12 @@ class FieldProvenance:
     preprocessing: list
     grid_nx: int
     grid_ny: int
-    source_commit: Optional[str] = None
-    grid_dx: Optional[float] = None
-    grid_dy: Optional[float] = None
-    field_frozen_at: Optional[str] = None
+    source_commit: str | None = None
+    grid_dx: float | None = None
+    grid_dy: float | None = None
+    field_frozen_at: str | None = None
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -54,24 +55,26 @@ class FieldBundle:
         input_path: path to source .npz file
         input_sha256: SHA-256 of source file bytes
     """
+
     u: np.ndarray
     v: np.ndarray
     solid_mask: np.ndarray
     provenance: FieldProvenance
     input_path: str
     input_sha256: str
-    scalar: Optional[np.ndarray] = None
+    scalar: np.ndarray | None = None
 
     @property
-    def shape(self) -> Tuple[int, int]:
+    def shape(self) -> tuple[int, int]:
         return self.u.shape  # (ny, nx)
 
 
 # --- Public API ---
 
+
 def load_field_bundle(
     artifact_path: str,
-    sidecar_path: Optional[str] = None,
+    sidecar_path: str | None = None,
     low_signal_threshold_fraction: float = 0.01,
 ) -> FieldBundle:
     """Load and validate a frozen 2D field bundle from .npz file.
@@ -117,9 +120,7 @@ def load_field_bundle(
     if u.ndim != 2:
         raise ValueError(f"'u' must be 2D, got shape {u.shape}")
     if v.shape != u.shape:
-        raise ValueError(
-            f"'v' shape {v.shape} does not match 'u' shape {u.shape}"
-        )
+        raise ValueError(f"'v' shape {v.shape} does not match 'u' shape {u.shape}")
     if solid_mask.shape != u.shape:
         raise ValueError(
             f"'solid_mask' shape {solid_mask.shape} does not match 'u' shape {u.shape}"
@@ -138,9 +139,7 @@ def load_field_bundle(
     # solid_mask value check
     unique_vals = np.unique(solid_mask)
     if not set(unique_vals.tolist()).issubset({0, 1}):
-        raise ValueError(
-            f"'solid_mask' must contain only 0 and 1. Got: {unique_vals}"
-        )
+        raise ValueError(f"'solid_mask' must contain only 0 and 1. Got: {unique_vals}")
 
     # Load provenance sidecar
     provenance = _load_provenance(artifact_path, sidecar_path, u.shape)
@@ -158,6 +157,7 @@ def load_field_bundle(
 
 # --- Internal helpers ---
 
+
 def _sha256_file(path: Path) -> str:
     """Compute SHA-256 hex digest of file contents."""
     h = hashlib.sha256()
@@ -170,23 +170,19 @@ def _sha256_file(path: Path) -> str:
 def _coerce_float64(arr: np.ndarray, name: str) -> np.ndarray:
     if arr.dtype in (np.float32, np.float64):
         return arr.astype(np.float64)
-    raise ValueError(
-        f"'{name}' must be float32 or float64, got {arr.dtype}"
-    )
+    raise ValueError(f"'{name}' must be float32 or float64, got {arr.dtype}")
 
 
 def _coerce_uint8(arr: np.ndarray, name: str) -> np.ndarray:
     if arr.dtype in (np.uint8, np.int32, np.int64, np.bool_):
         return arr.astype(np.uint8)
-    raise ValueError(
-        f"'{name}' must be uint8, int, or bool, got {arr.dtype}"
-    )
+    raise ValueError(f"'{name}' must be uint8, int, or bool, got {arr.dtype}")
 
 
 def _load_provenance(
     artifact_path: Path,
-    sidecar_path: Optional[str],
-    array_shape: Tuple[int, int],
+    sidecar_path: str | None,
+    array_shape: tuple[int, int],
 ) -> FieldProvenance:
     """Load and validate provenance from sidecar JSON."""
 
@@ -205,20 +201,23 @@ def _load_provenance(
             f"Create a .meta.json following docs/FIELD_CONTRACT.md §3.1"
         )
 
-    with open(sidecar, "r", encoding="utf-8") as f:
+    with open(sidecar, encoding="utf-8") as f:
         meta = json.load(f)
 
     # Validate required fields
     required = [
-        "schema_version", "source_repo", "source_stage",
-        "source_artifact", "preprocessing", "grid_nx", "grid_ny",
+        "schema_version",
+        "source_repo",
+        "source_stage",
+        "source_artifact",
+        "preprocessing",
+        "grid_nx",
+        "grid_ny",
         "field_frozen_at",
     ]
     missing = [k for k in required if k not in meta]
     if missing:
-        raise ValueError(
-            f"Provenance sidecar missing required fields: {missing}"
-        )
+        raise ValueError(f"Provenance sidecar missing required fields: {missing}")
 
     # Cross-check grid shape
     ny, nx = array_shape
@@ -243,7 +242,7 @@ def _load_provenance(
     )
 
 
-def get_bridge_git_sha() -> Optional[str]:
+def get_bridge_git_sha() -> str | None:
     """Get current git SHA of the bridge repo (not parent repos)."""
     try:
         result = subprocess.run(
@@ -251,10 +250,11 @@ def get_bridge_git_sha() -> Optional[str]:
             capture_output=True,
             text=True,
             timeout=5,
+            check=False,
             cwd=str(Path(__file__).parent.parent.parent.parent),
         )
         if result.returncode == 0:
             return result.stdout.strip()
-    except Exception:
-        pass
+    except (subprocess.SubprocessError, OSError):
+        return None
     return None

@@ -9,15 +9,12 @@ See GUARDRAILS.md and docs/UNCERTAINTIES.md for what is and is not claimed.
 """
 
 import hashlib
-import json
-from dataclasses import dataclass, asdict
-from pathlib import Path
-from typing import Optional, List, Dict, Any
+from dataclasses import asdict, dataclass
+from typing import Any
 
 import numpy as np
 
 from topobridge.adapters.coldplate_field_loader import FieldBundle
-
 
 # Default low-signal threshold as fraction of max magnitude
 _DEFAULT_LOW_SIGNAL_FRACTION = 0.01
@@ -37,6 +34,7 @@ class SignatureRecord:
 
     Fields correspond exactly to bridge_signature_stream.schema.json.
     """
+
     schema_version: str
     bridge_schema_id: str
     record_id: str
@@ -44,23 +42,24 @@ class SignatureRecord:
     j: int
     is_solid: bool
     is_low_signal: bool
-    theta_bridge: Optional[float]  # None if solid or low-signal
+    theta_bridge: float | None  # None if solid or low-signal
     magnitude: float
-    scalar: Optional[float]  # None if no scalar provided
+    scalar: float | None  # None if no scalar provided
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
 @dataclass
 class EncoderOutput:
     """Complete output from field_to_signatures()."""
-    records: List[SignatureRecord]
-    theta_field: np.ndarray         # (ny, nx), nan where solid or low-signal
-    low_signal_mask: np.ndarray     # (ny, nx) bool
-    magnitude_field: np.ndarray     # (ny, nx) float64
+
+    records: list[SignatureRecord]
+    theta_field: np.ndarray  # (ny, nx), nan where solid or low-signal
+    low_signal_mask: np.ndarray  # (ny, nx) bool
+    magnitude_field: np.ndarray  # (ny, nx) float64
     low_signal_threshold: float
-    summary: Dict[str, Any]
+    summary: dict[str, Any]
 
 
 def field_to_signatures(
@@ -109,7 +108,7 @@ def field_to_signatures(
         # Entire transverse field is at or below machine-epsilon noise.
         # Mark all non-solid pixels as low-signal.
         threshold = max_mag  # record the actual max for provenance
-        low_signal_mask = (~solid_mask)  # all fluid pixels
+        low_signal_mask = ~solid_mask  # all fluid pixels
     else:
         threshold = low_signal_threshold_fraction * max_mag
         # Low-signal: fluid pixels only (solid already excluded from analysis)
@@ -124,7 +123,7 @@ def field_to_signatures(
     # Step 4: Generate records
     # Use deterministic record IDs: sha256(input_hash + ":" + i + ":" + j)[:16]
     input_sha = bundle.input_sha256
-    records: List[SignatureRecord] = []
+    records: list[SignatureRecord] = []
 
     for i in range(ny):
         for j in range(nx):
@@ -133,29 +132,27 @@ def field_to_signatures(
             is_low_sig = bool(low_signal_mask[i, j])
             mag = float(magnitude_field[i, j])
 
-            if is_solid or is_low_sig:
-                theta_val = None
-            else:
-                theta_val = float(theta_field[i, j])
+            theta_val = None if is_solid or is_low_sig else float(theta_field[i, j])
 
             sc_val = float(scalar[i, j]) if scalar is not None else None
 
-            records.append(SignatureRecord(
-                schema_version="1.0.0",
-                bridge_schema_id="bridge_signature_stream",
-                record_id=rec_id,
-                i=i,
-                j=j,
-                is_solid=is_solid,
-                is_low_signal=is_low_sig,
-                theta_bridge=theta_val,
-                magnitude=mag,
-                scalar=sc_val,
-            ))
+            records.append(
+                SignatureRecord(
+                    schema_version="1.0.0",
+                    bridge_schema_id="bridge_signature_stream",
+                    record_id=rec_id,
+                    i=i,
+                    j=j,
+                    is_solid=is_solid,
+                    is_low_signal=is_low_sig,
+                    theta_bridge=theta_val,
+                    magnitude=mag,
+                    scalar=sc_val,
+                )
+            )
 
     # Step 5: Summary statistics
     # Only computed over active (non-solid, non-low-signal) pixels
-    active_indices = np.argwhere(active_mask)
     n_active = int(active_mask.sum())
     n_solid = int(solid_mask.sum())
     n_low_signal = int(low_signal_mask.sum())
@@ -177,7 +174,9 @@ def field_to_signatures(
         # Use non-nan gradients only
         grad_mag = np.sqrt(grad_i**2 + grad_j**2)
         valid_grad = np.isfinite(grad_mag) & active_mask
-        gradient_mean = float(np.mean(grad_mag[valid_grad])) if valid_grad.any() else 0.0
+        gradient_mean = (
+            float(np.mean(grad_mag[valid_grad])) if valid_grad.any() else 0.0
+        )
         gradient_max = float(np.max(grad_mag[valid_grad])) if valid_grad.any() else 0.0
     else:
         theta_mean = 0.0
@@ -200,7 +199,9 @@ def field_to_signatures(
         "n_low_signal_pixels": n_low_signal,
         "n_active_pixels": n_active,
         "solid_fraction": n_solid / n_total,
-        "low_signal_fraction": n_low_signal / (n_total - n_solid) if (n_total - n_solid) > 0 else 0.0,
+        "low_signal_fraction": n_low_signal / (n_total - n_solid)
+        if (n_total - n_solid) > 0
+        else 0.0,
         "active_fraction": n_active / n_total,
         "low_signal_threshold": float(threshold),
         "theta_stats": {
@@ -228,13 +229,16 @@ def field_to_signatures(
             "Correspondence between gradient_stats and flow topology",
             "Equivalence with TopoStream token semantics",
         ],
-        # Transverse-to-axial ratio: present only when scalar (axial) field is available.
-        # This is the correct G5 gate criterion for Darcy fields with zero transverse flow.
+        # Transverse-to-axial ratio: present only when scalar (axial) field exists.
+        # This is the G5 gate criterion for Darcy fields with zero transverse flow.
         # Value < 1e-5 indicates the transverse field is at machine-epsilon noise level.
         # NOT a physical claim — a numerical validity check for atan2 inputs.
         "transverse_max_ratio": (
-            float(max_mag / float(np.nanmean(np.abs(scalar)))) 
-            if (bundle.scalar is not None and float(np.nanmean(np.abs(bundle.scalar))) > 0)
+            float(max_mag / float(np.nanmean(np.abs(scalar))))
+            if (
+                bundle.scalar is not None
+                and float(np.nanmean(np.abs(bundle.scalar))) > 0
+            )
             else None
         ),
     }
@@ -251,5 +255,5 @@ def field_to_signatures(
 
 def _deterministic_record_id(input_sha256: str, i: int, j: int) -> str:
     """Compute deterministic 16-char hex ID for a spatial record."""
-    h = hashlib.sha256(f"{input_sha256}:{i}:{j}".encode("utf-8"))
+    h = hashlib.sha256(f"{input_sha256}:{i}:{j}".encode())
     return h.hexdigest()[:16]

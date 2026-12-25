@@ -18,11 +18,18 @@ These tests gate VALIDATED tier for the Stage4 adapter path per CLAIM_TIERS.md.
 
 import hashlib
 import json
-import tempfile
 from pathlib import Path
 
 import numpy as np
 import pytest
+
+from topobridge.adapters.stage4_velocity_adapter import (
+    Stage4SliceConfig,
+    load_stage4_field_bundle,
+)
+from topobridge.encode.field_to_signature import field_to_signatures
+from topobridge.io.provenance import build_manifest, build_run_provenance
+from topobridge.io.schema_validate import validate_bundle_dir
 
 # Locate sibling coldplate-design-engine relative to THIS repo
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -49,25 +56,20 @@ _REAL_PROV_SMOKE = _STAGE4_SMOKE / "provenance.json"
 # Skip markers
 requires_real_full = pytest.mark.skipif(
     not (_REAL_VEL_FULL.exists() and _REAL_PROV_FULL.exists()),
-    reason=f"Real Stage 4 full artifacts not found at {_STAGE4_FULL}"
+    reason=f"Real Stage 4 full artifacts not found at {_STAGE4_FULL}",
 )
 requires_real_smoke = pytest.mark.skipif(
     not (_REAL_VEL_SMOKE.exists() and _REAL_PROV_SMOKE.exists()),
-    reason=f"Real Stage 4 smoke artifacts not found at {_STAGE4_SMOKE}"
+    reason=f"Real Stage 4 smoke artifacts not found at {_STAGE4_SMOKE}",
 )
-
-from topobridge.adapters.stage4_velocity_adapter import load_stage4_field_bundle, Stage4SliceConfig
-from topobridge.encode.field_to_signature import field_to_signatures
-from topobridge.io.schema_validate import validate_bundle_dir
-from topobridge.io.provenance import build_run_provenance, build_manifest
-
 
 # =========================================================================
 # Smoke artifact tests (smaller, faster)
 # =========================================================================
 
+
 class TestStage4SmokeAdapter:
-    """Tests on the smaller smoke run artifacts (20×20×20 grid)."""
+    """Tests on the smaller smoke run artifacts (20x20x20 grid)."""
 
     @requires_real_smoke
     def test_adapter_loads_smoke_without_error(self):
@@ -84,7 +86,7 @@ class TestStage4SmokeAdapter:
 
     @requires_real_smoke
     def test_smoke_solid_fraction_matches_provenance(self):
-        """Detected solid fraction from velocity threshold must be close to provenance porosity.
+        """Detected solid fraction from threshold must be close to provenance porosity.
 
         Expected: solid_fraction ≈ 1 - porosity = 1 - 0.555192 = 0.444808
         Tolerance: ±5% — threshold detection is NOT perfectly calibrated (NOT_PROVEN).
@@ -141,10 +143,12 @@ class TestStage4SmokeAdapter:
         # At least one preprocessing entry should mention axis=z
         prov_str = " ".join(bundle.provenance.preprocessing)
         assert "axis=z" in prov_str, (
-            f"Preprocessing list does not document slice axis: {bundle.provenance.preprocessing}"
+            "Preprocessing list does not document slice axis: "
+            f"{bundle.provenance.preprocessing}"
         )
         assert "10" in prov_str, (
-            f"Preprocessing list does not document slice index: {bundle.provenance.preprocessing}"
+            "Preprocessing list does not document slice index: "
+            f"{bundle.provenance.preprocessing}"
         )
 
     @requires_real_smoke
@@ -161,7 +165,7 @@ class TestStage4SmokeAdapter:
 
     @requires_real_smoke
     def test_smoke_encoding_produces_nontrivial_theta(self):
-        """Smoke field is a 3D diamond TPMS geometry — cross-section should have varied flow.
+        """Smoke field is a 3D diamond TPMS geometry — cross-section has varied flow.
 
         NOT_PROVEN: that theta_std reflects any specific physical quantity.
         IMPLEMENTED: checks the encoder does not produce a trivially uniform output.
@@ -222,8 +226,10 @@ class TestStage4SmokeAdapter:
             json.dump(field_contract, f, indent=2, sort_keys=True)
 
         with open(output_dir / "signatures.jsonl", "w") as f:
-            for rec in output.records:
-                f.write(json.dumps(rec.to_dict(), sort_keys=True) + "\n")
+            f.writelines(
+                json.dumps(rec.to_dict(), sort_keys=True) + "\n"
+                for rec in output.records
+            )
 
         with open(output_dir / "summary.json", "w") as f:
             json.dump(output.summary, f, indent=2, sort_keys=True)
@@ -248,7 +254,7 @@ class TestStage4SmokeAdapter:
 
     @requires_real_smoke
     def test_smoke_run_is_deterministic(self):
-        """Two runs on the same smoke artifact must produce identical JSONL stream hash."""
+        """Two runs on the same smoke artifact must produce identical JSONL hashes."""
         config = Stage4SliceConfig(
             velocity_field_path=str(_REAL_VEL_SMOKE),
             provenance_path=str(_REAL_PROV_SMOKE),
@@ -268,11 +274,12 @@ class TestStage4SmokeAdapter:
 
 
 # =========================================================================
-# Full artifact tests (larger 50×50×50, may be slow)
+# Full artifact tests (larger 50x50x50, may be slow)
 # =========================================================================
 
+
 class TestStage4FullAdapter:
-    """Tests on the full simulation artifacts (50×50×50 grid)."""
+    """Tests on the full simulation artifacts (50x50x50 grid)."""
 
     @requires_real_full
     def test_full_adapter_loads_and_slices(self):
@@ -284,7 +291,7 @@ class TestStage4FullAdapter:
             slice_index=25,
         )
         bundle = load_stage4_field_bundle(config)
-        # 50×50×50, z-slice → (ny=50, nx=50)
+        # 50x50x50, z-slice → (ny=50, nx=50)
         assert bundle.shape == (50, 50)
 
     @requires_real_full
@@ -318,6 +325,7 @@ class TestStage4FullAdapter:
         (The input file SHA-256 is the same; the signature stream differs because
         the 2D slice data is different at different z-levels.)
         """
+
         def get_stream_hash(sidx):
             config = Stage4SliceConfig(
                 velocity_field_path=str(_REAL_VEL_FULL),
@@ -327,11 +335,11 @@ class TestStage4FullAdapter:
             )
             bundle = load_stage4_field_bundle(config)
             output = field_to_signatures(bundle)
-            content = "\n".join(json.dumps(r.to_dict(), sort_keys=True) for r in output.records)
+            content = "\n".join(
+                json.dumps(r.to_dict(), sort_keys=True) for r in output.records
+            )
             return hashlib.sha256(content.encode()).hexdigest()
 
         h10 = get_stream_hash(10)
         h30 = get_stream_hash(30)
-        assert h10 != h30, (
-            "Different z-slices produced identical output — unexpected"
-        )
+        assert h10 != h30, "Different z-slices produced identical output — unexpected"
