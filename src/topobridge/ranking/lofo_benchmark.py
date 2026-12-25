@@ -1,0 +1,584 @@
+"""Strict Leave-One-Family-Out (LOFO) benchmark harness and promotion gate.
+
+Evaluates the 3-feature physical baseline (`wetted_area_cm2`, `porosity`, `log10_r_h`)
+and `wetted_area_cm2` alone against the 3-feature baseline plus multi-slice TopoBridge
+descriptors (`tb_stack_theta_std_mean`, `tb_stack_grad_mean`, `tb_stack_trans_ratio_mean`)
+under matched regularized Ridge regression and strict leave-one-family-out splits.
+
+CLAIM TIER: IMPLEMENTED.
+NOT_PROVEN:
+  - Surrogate-field gains do NOT satisfy the Navier-Stokes CHT promotion gate.
+  - Bridge descriptors are NOT vortex charges or winding numbers.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+
+PRIMARY_FEATURES: Tuple[str, ...] = ("wetted_area_cm2", "porosity", "log10_r_h")
+WETTED_AREA_ONLY_FEATURES: Tuple[str, ...] = ("wetted_area_cm2",)
+TOPOBRIDGE_STACK_FEATURES: Tuple[str, ...] = (
+    "tb_stack_theta_std_mean",
+    "tb_stack_grad_mean",
+    "tb_stack_trans_ratio_mean",
+)
+COMBINED_FEATURES: Tuple[str, ...] = PRIMARY_FEATURES + TOPOBRIDGE_STACK_FEATURES
+
+REQUIRED_SOLVER_FIDELITY = "navier_stokes_cht"
+TPMS_SNR_THRESHOLD = 1.0
+_REGRESSION_TOLERANCE_K = 1e-12
+_DEFAULT_TPMS_FAMILY_TOKENS = ("diamond", "gyroid", "primitive", "tpms")
+
+
+def _average_ranks(values: np.ndarray) -> np.ndarray:
+    """Compute 1-based average ranks with exact tie handling."""
+    n = len(values)
+    order = np.argsort(values, kind="mergesort")
+    sorted_vals = values[order]
+    ranks = np.empty(n, dtype=np.float64)
+
+    i = 0
+    while i < n:
+        j = i
+        while j + 1 < n and sorted_vals[j + 1] == sorted_vals[i]:
+            j += 1
+        avg_rank = 0.5 * (i + j) + 1.0
+        ranks[order[i : j + 1]] = avg_rank
+        i = j + 1
+    return ranks
+
+
+def spearman_rho(x: Sequence[float], y: Sequence[float]) -> float:
+    """Compute Spearman rank correlation coefficient between two equal-length sequences."""
+    x_arr = np.asarray(x, dtype=np.float64)
+    y_arr = np.asarray(y, dtype=np.float64)
+    if x_arr.shape != y_arr.shape or x_arr.ndim != 1:
+        raise ValueError("spearman_rho requires two 1D sequences of equal length.")
+    if len(x_arr) < 2:
+        return 0.0
+
+    rx = _average_ranks(x_arr)
+    ry = _average_ranks(y_arr)
+    rx_c = rx - rx.mean()
+    ry_c = ry - ry.mean()
+    denom = float(np.sqrt(np.sum(rx_c**2) * np.sum(ry_c**2)))
+    if denom == 0.0:
+        return 0.0
+    return float(np.sum(rx_c * ry_c) / denom)
+
+
+def fit_predict_ridge(
+    X_train: np.ndarray,
+    y_train: np.ndarray,
+    X_test: np.ndarray,
+    alpha: float = 1.0,
+) -> np.ndarray:
+    """Fit standardized Ridge regression on train fold only and predict on test fold."""
+    if alpha < 0.0:
+        raise ValueError(f"Regularization alpha must be >= 0.0, got {alpha}")
+
+    X_tr = np.asarray(X_train, dtype=np.float64)
+    y_tr = np.asarray(y_train, dtype=np.float64)
+    X_te = np.asarray(X_test, dtype=np.float64)
+
+    mu = X_tr.mean(axis=0)
+    sd = X_tr.std(axis=0)
+    sd_safe = np.where(sd > 0.0, sd, 1.0)
+
+    Z_tr = (X_tr - mu) / sd_safe
+    Z_te = (X_te - mu) / sd_safe
+
+    y_mean = float(y_tr.mean())
+    y_c = y_tr - y_mean
+
+    n_features = Z_tr.shape[1]
+    gram = Z_tr.T @ Z_tr + float(alpha) * np.eye(n_features, dtype=np.float64)
+    rhs = Z_tr.T @ y_c
+    try:
+        weights = np.linalg.solve(gram, rhs)
+    except np.linalg.LinAlgError:
+        weights = np.linalg.lstsq(gram, rhs, rcond=None)[0]
+
+    return y_mean + Z_te @ weights
+
+
+def _extract_feature_matrix(
+    candidates: Sequence[Dict[str, Any]],
+    feature_names: Sequence[str],
+) -> np.ndarray:
+    rows = []
+    for idx, cand in enumerate(candidates):
+        row = []
+        for feat in feature_names:
+            if feat not in cand or cand[feat] is None:
+                raise ValueError(
+                    f"Candidate index {idx} ({cand.get('candidate_id', 'unknown')}) "
+                    f"missing required feature '{feat}'."
+                )
+            val = float(cand[feat])
+            if not math.isfinite(val):
+                raise ValueError(
+                    f"Candidate index {idx} ({cand.get('candidate_id', 'unknown')}) "
+                    f"has non-finite value for '{feat}': {val}"
+                )
+            row.append(val)
+        rows.append(row)
+    return np.asarray(rows, dtype=np.float64)
+
+
+def has_all_features(
+    candidates: Sequence[Dict[str, Any]],
+    feature_names: Sequence[str],
+) -> bool:
+    """Return True iff every candidate has finite non-None values for all feature_names."""
+    if not candidates:
+        return False
+    for cand in candidates:
+        for feat in feature_names:
+            val = cand.get(feat)
+            if val is None:
+                return False
+            try:
+                if not math.isfinite(float(val)):
+                    return False
+            except (TypeError, ValueError):
+                return False
+    return True
+
+
+def evaluate_lofo_model(
+    candidates: Sequence[Dict[str, Any]],
+    feature_names: Sequence[str],
+    *,
+    target_key: str = "hotspot_temp_k",
+    family_key: str = "family",
+    id_key: str = "candidate_id",
+    alpha: float = 1.0,
+) -> Dict[str, Any]:
+    """Evaluate a feature set under strict Leave-One-Family-Out Ridge regression.
+
+    Lower `target_key` (hotspot temperature in K) is better.
+    """
+    if not candidates:
+        raise ValueError("candidates must be non-empty.")
+
+    families = [str(c[family_key]) for c in candidates]
+    unique_families = sorted(set(families))
+    if len(unique_families) < 2:
+        raise ValueError(
+            f"Strict LOFO evaluation requires at least 2 distinct families, "
+            f"got {len(unique_families)}: {unique_families}"
+        )
+
+    X = _extract_feature_matrix(candidates, feature_names)
+    y = np.asarray([float(c[target_key]) for c in candidates], dtype=np.float64)
+    cand_ids = [str(c.get(id_key, f"cand_{i}")) for i, c in enumerate(candidates)]
+
+    y_pred = np.empty_like(y)
+    per_family_regret: Dict[str, Dict[str, Any]] = {}
+
+    for held_out in unique_families:
+        test_mask = np.array([f == held_out for f in families], dtype=bool)
+        train_mask = ~test_mask
+
+        preds = fit_predict_ridge(
+            X[train_mask],
+            y[train_mask],
+            X[test_mask],
+            alpha=alpha,
+        )
+        y_pred[test_mask] = preds
+
+        test_indices = np.where(test_mask)[0]
+        # Deterministic argmin: tie-break by candidate_id
+        best_pred_local = min(
+            range(len(test_indices)),
+            key=lambda k: (float(preds[k]), cand_ids[test_indices[k]]),
+        )
+        selected_idx = int(test_indices[best_pred_local])
+        best_actual_temp = float(np.min(y[test_mask]))
+        selected_actual_temp = float(y[selected_idx])
+        regret_k = max(0.0, selected_actual_temp - best_actual_temp)
+
+        per_family_regret[held_out] = {
+            "n_candidates": int(test_mask.sum()),
+            "selected_candidate_id": cand_ids[selected_idx],
+            "selected_predicted_temp_k": float(preds[best_pred_local]),
+            "selected_actual_temp_k": selected_actual_temp,
+            "best_actual_temp_k": best_actual_temp,
+            "regret_k": float(regret_k),
+        }
+
+    abs_errors = np.abs(y - y_pred)
+    lofo_mae = float(np.mean(abs_errors))
+    lofo_rho = spearman_rho(y, y_pred)
+    mean_family_regret_k = float(
+        np.mean([v["regret_k"] for v in per_family_regret.values()])
+    )
+
+    global_selected_idx = min(
+        range(len(candidates)),
+        key=lambda i: (float(y_pred[i]), cand_ids[i]),
+    )
+    global_best_actual_temp = float(np.min(y))
+    global_top1_regret_k = max(0.0, float(y[global_selected_idx]) - global_best_actual_temp)
+
+    predictions = [
+        {
+            "candidate_id": cand_ids[i],
+            "family": families[i],
+            "actual_temp_k": float(y[i]),
+            "predicted_temp_k": float(y_pred[i]),
+            "abs_error_k": float(abs_errors[i]),
+        }
+        for i in range(len(candidates))
+    ]
+
+    return {
+        "features": list(feature_names),
+        "regularization_alpha": float(alpha),
+        "n_candidates": len(candidates),
+        "n_families": len(unique_families),
+        "lofo_mae_k": lofo_mae,
+        "lofo_spearman_rho": lofo_rho,
+        "w_mean_family_regret_k": mean_family_regret_k,
+        "global_top1_selected_id": cand_ids[global_selected_idx],
+        "global_top1_actual_temp_k": float(y[global_selected_idx]),
+        "global_best_actual_temp_k": global_best_actual_temp,
+        "global_top1_regret_k": float(global_top1_regret_k),
+        "per_family_regret": per_family_regret,
+        "predictions": predictions,
+    }
+
+
+def compute_tpms_slice_snr(
+    candidates: Sequence[Dict[str, Any]],
+    *,
+    family_key: str = "family",
+    tpms_family_tokens: Sequence[str] = _DEFAULT_TPMS_FAMILY_TOKENS,
+) -> Optional[Dict[str, Any]]:
+    """Compute TPMS slice-to-slice SNR from per-candidate slice_metrics if available.
+
+    SNR for a metric = std(candidate_means) / rms(candidate_slice_stds).
+    Returns None if fewer than 2 TPMS candidates provide per-slice metrics.
+    """
+    tpms_theta_means: List[float] = []
+    tpms_theta_stds: List[float] = []
+    tpms_grad_means: List[float] = []
+    tpms_grad_stds: List[float] = []
+
+    for cand in candidates:
+        fam = str(cand.get(family_key, "")).lower()
+        is_tpms = bool(cand.get("is_tpms", False)) or any(
+            tok in fam for tok in tpms_family_tokens
+        )
+        if not is_tpms:
+            continue
+        slices = cand.get("slice_metrics")
+        if not slices or len(slices) < 2:
+            continue
+        t_vals = [float(s["theta_std"]) for s in slices if "theta_std" in s]
+        g_vals = [float(s["grad_mean"]) for s in slices if "grad_mean" in s]
+        if len(t_vals) < 2 or len(g_vals) < 2:
+            continue
+        tpms_theta_means.append(float(np.mean(t_vals)))
+        tpms_theta_stds.append(float(np.std(t_vals)))
+        tpms_grad_means.append(float(np.mean(g_vals)))
+        tpms_grad_stds.append(float(np.std(g_vals)))
+
+    if len(tpms_theta_means) < 2:
+        return None
+
+    def _snr(means: List[float], stds: List[float]) -> float:
+        signal = float(np.std(means))
+        noise = float(np.sqrt(np.mean(np.square(stds))))
+        if noise == 0.0:
+            return float("inf") if signal > 0.0 else 0.0
+        return signal / noise
+
+    theta_snr = _snr(tpms_theta_means, tpms_theta_stds)
+    grad_snr = _snr(tpms_grad_means, tpms_grad_stds)
+    return {
+        "tpms_candidates_evaluated": len(tpms_theta_means),
+        "theta_std_snr": float(theta_snr),
+        "grad_mean_snr": float(grad_snr),
+        "min_snr": float(min(theta_snr, grad_snr)),
+    }
+
+
+def _compute_worst_family_regression(
+    without_report: Dict[str, Any],
+    with_report: Dict[str, Any],
+) -> Tuple[float, Dict[str, float]]:
+    """Compute per-family regret delta (without - with) and worst-family regression (K)."""
+    per_family_delta: Dict[str, float] = {}
+    worst_regression = 0.0
+    for fam, without_info in without_report["per_family_regret"].items():
+        with_info = with_report["per_family_regret"][fam]
+        reg_without = float(without_info["regret_k"])
+        reg_with = float(with_info["regret_k"])
+        delta = reg_without - reg_with  # positive = improvement
+        per_family_delta[fam] = delta
+        regression = max(0.0, reg_with - reg_without)
+        if regression > worst_regression:
+            worst_regression = regression
+    return float(worst_regression), per_family_delta
+
+
+def evaluate_promotion_gate(
+    *,
+    solver_fidelity: str,
+    wetted_area_report: Dict[str, Any],
+    baseline_3f_report: Dict[str, Any],
+    combined_report: Optional[Dict[str, Any]],
+    tpms_slice_snr: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Evaluate the machine-readable Navier-Stokes CHT promotion gate.
+
+    All checks must pass to enable multi-slice TopoBridge as a secondary ranker:
+      1. solver_fidelity == "navier_stokes_cht" (surrogate fields never pass)
+      2. multi-slice TopoBridge benchmark report is present
+      3. W(baseline_3f) - W(baseline_3f + tb_stack) > 0.0
+      4. W(wetted_area_only) - W(baseline_3f + tb_stack) > 0.0
+      5. LOFO Spearman rho improves over baseline_3f
+      6. 0.0 K worst-family regression vs baseline_3f
+      7. 0.0 K worst-family regression vs wetted_area_only
+      8. TPMS slice-to-slice SNR > 1.0 after axial averaging
+    """
+    fidelity_ok = solver_fidelity == REQUIRED_SOLVER_FIDELITY
+
+    snr_theta = None
+    snr_grad = None
+    snr_ok = False
+    if tpms_slice_snr is not None:
+        snr_theta = tpms_slice_snr.get("theta_std_snr")
+        snr_grad = tpms_slice_snr.get("grad_mean_snr")
+        if snr_theta is not None and snr_grad is not None:
+            snr_ok = (
+                float(snr_theta) > TPMS_SNR_THRESHOLD
+                and float(snr_grad) > TPMS_SNR_THRESHOLD
+            )
+
+    if combined_report is None:
+        checks = {
+            "solver_fidelity_is_navier_stokes_cht": fidelity_ok,
+            "multi_slice_features_available": False,
+            "w_gain_vs_baseline_3f_positive": False,
+            "w_gain_vs_wetted_area_positive": False,
+            "spearman_rho_improved_vs_baseline_3f": False,
+            "zero_worst_family_regression_vs_baseline_3f": False,
+            "zero_worst_family_regression_vs_wetted_area": False,
+            "tpms_slice_snr_exceeds_1": snr_ok,
+        }
+        failed_reasons = [
+            f"Check '{name}' failed." for name, passed in checks.items() if not passed
+        ]
+        return {
+            "schema_version": "1.0.0",
+            "verdict": "FAIL",
+            "gate_passed": False,
+            "secondary_ranking_enabled": False,
+            "tpms_angle_descriptors_enabled": False,
+            "solver_fidelity": solver_fidelity,
+            "required_solver_fidelity": REQUIRED_SOLVER_FIDELITY,
+            "w_without_minus_with_vs_baseline_3f_k": None,
+            "w_without_minus_with_vs_wetted_area_k": None,
+            "spearman_rho_delta_vs_baseline_3f": None,
+            "worst_family_regression_vs_baseline_3f_k": None,
+            "worst_family_regression_vs_wetted_area_k": None,
+            "per_family_delta_vs_baseline_3f_k": {},
+            "per_family_delta_vs_wetted_area_k": {},
+            "tpms_slice_snr": tpms_slice_snr,
+            "checks": checks,
+            "failed_reasons": failed_reasons,
+        }
+
+    w_gain_vs_3f = float(
+        baseline_3f_report["w_mean_family_regret_k"]
+        - combined_report["w_mean_family_regret_k"]
+    )
+    w_gain_vs_area = float(
+        wetted_area_report["w_mean_family_regret_k"]
+        - combined_report["w_mean_family_regret_k"]
+    )
+    rho_delta_vs_3f = float(
+        combined_report["lofo_spearman_rho"]
+        - baseline_3f_report["lofo_spearman_rho"]
+    )
+    worst_reg_vs_3f, family_delta_vs_3f = _compute_worst_family_regression(
+        baseline_3f_report, combined_report
+    )
+    worst_reg_vs_area, family_delta_vs_area = _compute_worst_family_regression(
+        wetted_area_report, combined_report
+    )
+
+    checks = {
+        "solver_fidelity_is_navier_stokes_cht": fidelity_ok,
+        "multi_slice_features_available": True,
+        "w_gain_vs_baseline_3f_positive": w_gain_vs_3f > 0.0,
+        "w_gain_vs_wetted_area_positive": w_gain_vs_area > 0.0,
+        "spearman_rho_improved_vs_baseline_3f": rho_delta_vs_3f > 0.0,
+        "zero_worst_family_regression_vs_baseline_3f": worst_reg_vs_3f <= _REGRESSION_TOLERANCE_K,
+        "zero_worst_family_regression_vs_wetted_area": worst_reg_vs_area <= _REGRESSION_TOLERANCE_K,
+        "tpms_slice_snr_exceeds_1": snr_ok,
+    }
+
+    failed_reasons: List[str] = []
+    if not checks["solver_fidelity_is_navier_stokes_cht"]:
+        failed_reasons.append(
+            f"Solver fidelity '{solver_fidelity}' does not satisfy required "
+            f"'{REQUIRED_SOLVER_FIDELITY}' promotion gate."
+        )
+    if not checks["w_gain_vs_baseline_3f_positive"]:
+        failed_reasons.append(
+            f"W(without) - W(with) vs 3-feature baseline must be > 0.0 K, got {w_gain_vs_3f:.6f} K."
+        )
+    if not checks["w_gain_vs_wetted_area_positive"]:
+        failed_reasons.append(
+            f"W(without) - W(with) vs wetted_area_cm2 alone must be > 0.0 K, got {w_gain_vs_area:.6f} K."
+        )
+    if not checks["spearman_rho_improved_vs_baseline_3f"]:
+        failed_reasons.append(
+            f"LOFO Spearman rho must improve over 3-feature baseline, got delta {rho_delta_vs_3f:.6f}."
+        )
+    if not checks["zero_worst_family_regression_vs_baseline_3f"]:
+        failed_reasons.append(
+            f"Worst-family regression vs 3-feature baseline must be 0.0 K, got {worst_reg_vs_3f:.6f} K."
+        )
+    if not checks["zero_worst_family_regression_vs_wetted_area"]:
+        failed_reasons.append(
+            f"Worst-family regression vs wetted_area_cm2 alone must be 0.0 K, got {worst_reg_vs_area:.6f} K."
+        )
+    if not checks["tpms_slice_snr_exceeds_1"]:
+        failed_reasons.append(
+            f"TPMS slice-to-slice SNR must exceed {TPMS_SNR_THRESHOLD} for both theta_std and grad_mean "
+            f"(got theta_std_snr={snr_theta}, grad_mean_snr={snr_grad}); "
+            "angle descriptors remain disabled for TPMS ranking."
+        )
+
+    gate_passed = all(checks.values())
+    return {
+        "schema_version": "1.0.0",
+        "verdict": "PASS" if gate_passed else "FAIL",
+        "gate_passed": gate_passed,
+        "secondary_ranking_enabled": gate_passed,
+        "tpms_angle_descriptors_enabled": bool(gate_passed and snr_ok),
+        "solver_fidelity": solver_fidelity,
+        "required_solver_fidelity": REQUIRED_SOLVER_FIDELITY,
+        "w_without_minus_with_vs_baseline_3f_k": w_gain_vs_3f,
+        "w_without_minus_with_vs_wetted_area_k": w_gain_vs_area,
+        "spearman_rho_delta_vs_baseline_3f": rho_delta_vs_3f,
+        "worst_family_regression_vs_baseline_3f_k": worst_reg_vs_3f,
+        "worst_family_regression_vs_wetted_area_k": worst_reg_vs_area,
+        "per_family_delta_vs_baseline_3f_k": family_delta_vs_3f,
+        "per_family_delta_vs_wetted_area_k": family_delta_vs_area,
+        "tpms_slice_snr": tpms_slice_snr,
+        "checks": checks,
+        "failed_reasons": failed_reasons,
+    }
+
+
+def run_lofo_benchmark(
+    candidates: Sequence[Dict[str, Any]],
+    *,
+    solver_fidelity: str = "surrogate",
+    alpha: float = 1.0,
+    target_key: str = "hotspot_temp_k",
+    family_key: str = "family",
+    id_key: str = "candidate_id",
+    tpms_slice_snr: Optional[Dict[str, Any]] = None,
+    include_standalone_diagnostic: bool = False,
+) -> Dict[str, Any]:
+    """Run the full LOFO benchmark harness and emit a machine-readable gate verdict.
+
+    Runs cleanly when candidates contain only the primary geometric/hydraulic
+    features (`wetted_area_cm2`, `porosity`, `log10_r_h`), reproducing the
+    baseline LOFO report with secondary TopoBridge disabled.
+    """
+    wetted_area_report = evaluate_lofo_model(
+        candidates,
+        WETTED_AREA_ONLY_FEATURES,
+        target_key=target_key,
+        family_key=family_key,
+        id_key=id_key,
+        alpha=alpha,
+    )
+    baseline_3f_report = evaluate_lofo_model(
+        candidates,
+        PRIMARY_FEATURES,
+        target_key=target_key,
+        family_key=family_key,
+        id_key=id_key,
+        alpha=alpha,
+    )
+
+    combined_report: Optional[Dict[str, Any]] = None
+    standalone_diagnostic: Optional[Dict[str, Any]] = None
+    if has_all_features(candidates, TOPOBRIDGE_STACK_FEATURES):
+        combined_report = evaluate_lofo_model(
+            candidates,
+            COMBINED_FEATURES,
+            target_key=target_key,
+            family_key=family_key,
+            id_key=id_key,
+            alpha=alpha,
+        )
+        if include_standalone_diagnostic:
+            standalone_diagnostic = evaluate_lofo_model(
+                candidates,
+                TOPOBRIDGE_STACK_FEATURES,
+                target_key=target_key,
+                family_key=family_key,
+                id_key=id_key,
+                alpha=alpha,
+            )
+            standalone_diagnostic["blocked_for_selection"] = True
+            standalone_diagnostic["NOTE"] = (
+                "Diagnostic only. Standalone TopoBridge ranking is blocked in "
+                "all automated candidate selection workflows."
+            )
+
+    resolved_snr = (
+        tpms_slice_snr
+        if tpms_slice_snr is not None
+        else compute_tpms_slice_snr(candidates, family_key=family_key)
+    )
+
+    gate_verdict = evaluate_promotion_gate(
+        solver_fidelity=solver_fidelity,
+        wetted_area_report=wetted_area_report,
+        baseline_3f_report=baseline_3f_report,
+        combined_report=combined_report,
+        tpms_slice_snr=resolved_snr,
+    )
+
+    raw_wetted_area_rho = spearman_rho(
+        [float(c["wetted_area_cm2"]) for c in candidates],
+        [float(c[target_key]) for c in candidates],
+    )
+
+    return {
+        "schema_version": "1.0.0",
+        "benchmark_schema_id": "topobridge_lofo_promotion_benchmark",
+        "solver_fidelity": solver_fidelity,
+        "regularization_alpha": float(alpha),
+        "n_candidates": len(candidates),
+        "raw_wetted_area_spearman_rho": raw_wetted_area_rho,
+        "models": {
+            "wetted_area_only": wetted_area_report,
+            "baseline_3f": baseline_3f_report,
+            "baseline_3f_plus_tb_stack": combined_report,
+            "standalone_topobridge_diagnostic": standalone_diagnostic,
+        },
+        "gate_verdict": gate_verdict,
+        "claim_tier": "IMPLEMENTED",
+        "NOT_PROVEN": [
+            "Any surrogate-field improvement does not validate Navier-Stokes CHT performance",
+            "Bridge descriptors are not vortex charges, winding numbers, or TopoStream tokens",
+            "Hardware or bench thermal performance is not claimed",
+        ],
+    }

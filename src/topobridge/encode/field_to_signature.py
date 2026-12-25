@@ -249,6 +249,204 @@ def field_to_signatures(
     )
 
 
+# Transverse-to-axial ratio threshold below which transverse flow is treated as
+# numerical noise (G5 negative control threshold).
+_TRANSVERSE_VALIDITY_THRESHOLD = 1e-5
+
+
+@dataclass
+class StackEncoderOutput:
+    """Complete output from encode_field_stack() across an axial stack of slices."""
+    slice_indices: List[int]
+    slice_axis: str
+    slice_outputs: List[EncoderOutput]
+    summary: Dict[str, Any]
+    stack_sha256: str
+
+
+def encode_field_stack(
+    bundles: List[FieldBundle],
+    slice_indices: Optional[List[int]] = None,
+    slice_axis: str = "z",
+    low_signal_threshold_fraction: float = _DEFAULT_LOW_SIGNAL_FRACTION,
+) -> StackEncoderOutput:
+    """Deterministically encode and aggregate an axial stack of 2D cross-section slices.
+
+    Aggregates bridge-local descriptors across slices:
+      - tb_stack_theta_std_mean: mean of per-slice theta_std
+      - tb_stack_grad_mean: mean of per-slice gradient_mean
+      - tb_stack_trans_ratio_mean: mean of per-slice transverse_max_ratio (or None)
+
+    Retains per-slice transverse_max_ratio as a numerical validity check for
+    zero-transverse-flow inputs.
+
+    Notes (GUARDRAILS):
+    - Single-slice theta_std and grad_mean must NEVER be used to rank 3D TPMS
+      candidates because slice-to-slice noise exceeds inter-candidate separation.
+    - Multi-slice descriptors are secondary-only and remain disabled until a
+      Navier-Stokes CHT LOFO promotion gate passes.
+    - Descriptors are NOT vortex charges or winding numbers.
+    """
+    if not bundles:
+        raise ValueError("encode_field_stack requires at least one FieldBundle slice.")
+
+    if slice_indices is None:
+        resolved_indices = list(range(len(bundles)))
+    else:
+        if len(slice_indices) != len(bundles):
+            raise ValueError(
+                f"slice_indices length ({len(slice_indices)}) must match "
+                f"bundles length ({len(bundles)})."
+            )
+        if len(set(slice_indices)) != len(slice_indices):
+            raise ValueError(f"slice_indices must be unique, got {slice_indices}.")
+        resolved_indices = [int(i) for i in slice_indices]
+
+    # Sort deterministically by slice_index so aggregation is order-invariant.
+    ordered_pairs = sorted(zip(resolved_indices, bundles), key=lambda item: item[0])
+    sorted_indices = [idx for idx, _ in ordered_pairs]
+    sorted_bundles = [b for _, b in ordered_pairs]
+
+    slice_outputs: List[EncoderOutput] = []
+    per_slice_summaries: List[Dict[str, Any]] = []
+    theta_stds: List[float] = []
+    grad_means: List[float] = []
+    trans_ratios: List[float] = []
+    solid_fracs: List[float] = []
+    active_fracs: List[float] = []
+    low_sig_fracs: List[float] = []
+    zero_transverse_slices: List[int] = []
+
+    for sidx, bundle in zip(sorted_indices, sorted_bundles):
+        enc = field_to_signatures(
+            bundle,
+            low_signal_threshold_fraction=low_signal_threshold_fraction,
+        )
+        slice_outputs.append(enc)
+        s = enc.summary
+
+        t_std = float(s["theta_stats"]["std_rad"])
+        g_mean = float(s["gradient_stats"]["mean_grad_mag"])
+        t_ratio = s["transverse_max_ratio"]
+        s_frac = float(s["solid_fraction"])
+        a_frac = float(s["active_fraction"])
+        ls_frac = float(s["low_signal_fraction"])
+
+        theta_stds.append(t_std)
+        grad_means.append(g_mean)
+        solid_fracs.append(s_frac)
+        active_fracs.append(a_frac)
+        low_sig_fracs.append(ls_frac)
+
+        is_zero_trans = False
+        if t_ratio is not None:
+            t_ratio_f = float(t_ratio)
+            trans_ratios.append(t_ratio_f)
+            if t_ratio_f < _TRANSVERSE_VALIDITY_THRESHOLD:
+                is_zero_trans = True
+                zero_transverse_slices.append(sidx)
+
+        per_slice_summaries.append({
+            "slice_index": sidx,
+            "input_sha256": s["input_sha256"],
+            "grid_shape": s["grid_shape"],
+            "n_active_pixels": s["n_active_pixels"],
+            "n_solid_pixels": s["n_solid_pixels"],
+            "n_low_signal_pixels": s["n_low_signal_pixels"],
+            "solid_fraction": s_frac,
+            "active_fraction": a_frac,
+            "low_signal_fraction": ls_frac,
+            "theta_std": t_std,
+            "grad_mean": g_mean,
+            "transverse_max_ratio": float(t_ratio) if t_ratio is not None else None,
+            "zero_transverse_flow": is_zero_trans,
+        })
+
+    tb_stack_theta_std_mean = float(np.mean(theta_stds))
+    tb_stack_theta_std_std = float(np.std(theta_stds))
+    tb_stack_grad_mean = float(np.mean(grad_means))
+    tb_stack_grad_std = float(np.std(grad_means))
+    tb_stack_trans_ratio_mean = (
+        float(np.mean(trans_ratios)) if trans_ratios else None
+    )
+    tb_stack_trans_ratio_max = (
+        float(np.max(trans_ratios)) if trans_ratios else None
+    )
+
+    canonical_payload = {
+        "slice_axis": slice_axis,
+        "slice_indices": sorted_indices,
+        "low_signal_threshold_fraction": float(low_signal_threshold_fraction),
+        "per_slice_summaries": per_slice_summaries,
+    }
+    stack_sha256 = hashlib.sha256(
+        json.dumps(canonical_payload, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
+    first_prov = sorted_bundles[0].provenance
+    summary: Dict[str, Any] = {
+        "schema_version": "1.0.0",
+        "bridge_schema_id": "bridge_stack_summary",
+        "stack_sha256": stack_sha256,
+        "input_sha256s": sorted(set(b.input_sha256 for b in sorted_bundles)),
+        "source_repo": first_prov.source_repo,
+        "source_stage": first_prov.source_stage,
+        "source_artifact": first_prov.source_artifact,
+        "source_commit": first_prov.source_commit,
+        "slice_axis": slice_axis,
+        "slice_indices": sorted_indices,
+        "n_slices": len(sorted_bundles),
+        "low_signal_threshold_fraction": float(low_signal_threshold_fraction),
+        "stack_descriptors": {
+            "tb_stack_theta_std_mean": tb_stack_theta_std_mean,
+            "tb_stack_theta_std_std": tb_stack_theta_std_std,
+            "tb_stack_grad_mean": tb_stack_grad_mean,
+            "tb_stack_grad_std": tb_stack_grad_std,
+            "tb_stack_trans_ratio_mean": tb_stack_trans_ratio_mean,
+            "tb_stack_trans_ratio_max": tb_stack_trans_ratio_max,
+            "tb_stack_solid_fraction_mean": float(np.mean(solid_fracs)),
+            "tb_stack_active_fraction_mean": float(np.mean(active_fracs)),
+            "tb_stack_low_signal_fraction_mean": float(np.mean(low_sig_fracs)),
+        },
+        "transverse_validity": {
+            "has_axial_scalar": len(trans_ratios) > 0,
+            "threshold": _TRANSVERSE_VALIDITY_THRESHOLD,
+            "zero_transverse_slices": zero_transverse_slices,
+            "zero_transverse_flow_detected": len(zero_transverse_slices) > 0,
+            "all_slices_valid_transverse": (
+                len(trans_ratios) == len(sorted_bundles)
+                and len(zero_transverse_slices) == 0
+            ),
+            "NOTE": (
+                "transverse_max_ratio is a numerical validity check for "
+                "zero-transverse-flow inputs, not a physical performance claim."
+            ),
+        },
+        "per_slice_summaries": per_slice_summaries,
+        "ranking_policy": {
+            "single_slice_tpms_ranking_allowed": False,
+            "standalone_topobridge_ranking_allowed": False,
+            "secondary_ranking_default": "disabled",
+            "promotion_gate_required": "navier_stokes_cht_lofo",
+        },
+        "claim_tier": "IMPLEMENTED",
+        "NOT_PROVEN": [
+            "Any physical interpretation of bridge signatures or stack descriptors",
+            "Correspondence between gradient_stats and flow topology",
+            "Equivalence with TopoStream token semantics, vortex charges, or winding numbers",
+            "Navier-Stokes CHT predictive validity without passing the LOFO promotion gate",
+        ],
+    }
+
+    return StackEncoderOutput(
+        slice_indices=sorted_indices,
+        slice_axis=slice_axis,
+        slice_outputs=slice_outputs,
+        summary=summary,
+        stack_sha256=stack_sha256,
+    )
+
+
 def _deterministic_record_id(input_sha256: str, i: int, j: int) -> str:
     """Compute deterministic 16-char hex ID for a spatial record."""
     h = hashlib.sha256(f"{input_sha256}:{i}:{j}".encode("utf-8"))

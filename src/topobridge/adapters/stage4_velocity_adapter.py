@@ -240,3 +240,103 @@ def _check_slice_index(sidx: int, dim_size: int, axis: str) -> None:
             f"slice_index={sidx} out of range for axis '{axis}' with size {dim_size}. "
             f"Valid range: [0, {dim_size - 1}]"
         )
+
+
+def resolve_axial_slice_indices(
+    dim_size: int,
+    slice_indices: Optional[list] = None,
+    n_slices: int = 5,
+    margin_fraction: float = 0.1,
+) -> list:
+    """Deterministically resolve axial slice indices along a 3D field axis.
+
+    If `slice_indices` is provided, validates and returns sorted unique integers.
+    Otherwise selects `n_slices` evenly spaced interior slices avoiding boundary faces.
+    """
+    if dim_size < 1:
+        raise ValueError(f"dim_size must be >= 1, got {dim_size}")
+
+    if slice_indices is not None:
+        if not slice_indices:
+            raise ValueError("slice_indices must be non-empty when provided.")
+        resolved = sorted(set(int(idx) for idx in slice_indices))
+        for idx in resolved:
+            _check_slice_index(idx, dim_size, "axial")
+        return resolved
+
+    if n_slices < 1:
+        raise ValueError(f"n_slices must be >= 1, got {n_slices}")
+
+    if n_slices == 1:
+        return [dim_size // 2]
+
+    margin = int(round(dim_size * margin_fraction))
+    low = min(max(margin, 0), dim_size - 1)
+    high = max(min(dim_size - 1 - margin, dim_size - 1), low)
+    if high == low:
+        return [low]
+
+    raw = np.linspace(low, high, num=min(n_slices, high - low + 1))
+    resolved = sorted(set(int(round(float(v))) for v in raw))
+    return resolved
+
+
+def load_stage4_field_stack(
+    velocity_field_path: str,
+    provenance_path: str,
+    slice_axis: str = "z",
+    slice_indices: Optional[list] = None,
+    n_slices: int = 5,
+    solid_threshold_fraction: float = _SOLID_DETECTION_FRACTION,
+    include_axial_as_scalar: bool = True,
+) -> Tuple[list, list]:
+    """Load an axial stack of 2D bridge FieldBundles from a 3D Stage 4 velocity_field.npz.
+
+    Reads the 3D artifact once, resolves deterministic slice indices, and constructs
+    one validated FieldBundle per slice with explicit slice provenance.
+
+    Returns:
+        Tuple of (bundles, resolved_slice_indices).
+    """
+    vel_path = Path(velocity_field_path).resolve()
+    prov_path = Path(provenance_path).resolve()
+
+    if not vel_path.exists():
+        raise FileNotFoundError(f"velocity_field.npz not found: {vel_path}")
+    if not prov_path.exists():
+        raise FileNotFoundError(f"provenance.json not found: {prov_path}")
+
+    ax = slice_axis.lower()
+    if ax not in ("x", "y", "z"):
+        raise ValueError(f"slice_axis must be 'x', 'y', or 'z', got '{ax}'")
+
+    data = np.load(str(vel_path), allow_pickle=False)
+    for k in ("vx", "vy", "vz"):
+        if k not in data:
+            raise ValueError(
+                f"velocity_field.npz missing key '{k}'. Available: {list(data.keys())}"
+            )
+    shape = data["vx"].shape
+    if len(shape) != 3:
+        raise ValueError(f"Expected 3D arrays in velocity_field.npz, got shape {shape}")
+
+    dim_size = {"x": shape[0], "y": shape[1], "z": shape[2]}[ax]
+    resolved_indices = resolve_axial_slice_indices(
+        dim_size=dim_size,
+        slice_indices=slice_indices,
+        n_slices=n_slices,
+    )
+
+    bundles = []
+    for sidx in resolved_indices:
+        cfg = Stage4SliceConfig(
+            velocity_field_path=str(vel_path),
+            provenance_path=str(prov_path),
+            slice_axis=ax,
+            slice_index=sidx,
+            solid_threshold_fraction=solid_threshold_fraction,
+            include_axial_as_scalar=include_axial_as_scalar,
+        )
+        bundles.append(load_stage4_field_bundle(cfg))
+
+    return bundles, resolved_indices
