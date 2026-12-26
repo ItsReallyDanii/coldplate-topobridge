@@ -101,6 +101,12 @@ def verify_gate_artifact(gate_artifact: Optional[Dict[str, Any]]) -> Tuple[bool,
     if gv.get("verdict") != "PASS" or gv.get("gate_passed") is not True:
         reasons.append("Gate artifact verdict is not PASS.")
 
+    if gv.get("promotion_status") == "PROMOTION_BLOCKED":
+        reasons.append("Gate artifact promotion_status is PROMOTION_BLOCKED.")
+
+    if gv.get("secondary_ranking_enabled") is False:
+        reasons.append("Gate artifact has secondary_ranking_enabled=False.")
+
     fidelity = gv.get("solver_fidelity")
     if fidelity != REQUIRED_SOLVER_FIDELITY:
         reasons.append(

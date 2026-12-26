@@ -358,9 +358,13 @@ def evaluate_promotion_gate(
         snr_theta = tpms_slice_snr.get("theta_std_snr")
         snr_grad = tpms_slice_snr.get("grad_mean_snr")
         if snr_theta is not None and snr_grad is not None:
+            theta_val = float(snr_theta)
+            grad_val = float(snr_grad)
             snr_ok = (
-                float(snr_theta) > TPMS_SNR_THRESHOLD
-                and float(snr_grad) > TPMS_SNR_THRESHOLD
+                not math.isnan(theta_val)
+                and not math.isnan(grad_val)
+                and theta_val > TPMS_SNR_THRESHOLD
+                and grad_val > TPMS_SNR_THRESHOLD
             )
 
     if combined_report is None:
@@ -380,6 +384,7 @@ def evaluate_promotion_gate(
         return {
             "schema_version": "1.0.0",
             "verdict": "FAIL",
+            "promotion_status": "PROMOTION_BLOCKED",
             "gate_passed": False,
             "secondary_ranking_enabled": False,
             "tpms_angle_descriptors_enabled": False,
@@ -460,12 +465,15 @@ def evaluate_promotion_gate(
             "angle descriptors remain disabled for TPMS ranking."
         )
 
-    gate_passed = all(checks.values())
+    gate_passed = bool(fidelity_ok and snr_ok and all(checks.values()))
+    secondary_ranking_enabled = bool(gate_passed and fidelity_ok and snr_ok)
+    promotion_status = "PROMOTION_ALLOWED" if gate_passed else "PROMOTION_BLOCKED"
     return {
         "schema_version": "1.0.0",
         "verdict": "PASS" if gate_passed else "FAIL",
+        "promotion_status": promotion_status,
         "gate_passed": gate_passed,
-        "secondary_ranking_enabled": gate_passed,
+        "secondary_ranking_enabled": secondary_ranking_enabled,
         "tpms_angle_descriptors_enabled": bool(gate_passed and snr_ok),
         "solver_fidelity": solver_fidelity,
         "required_solver_fidelity": REQUIRED_SOLVER_FIDELITY,
