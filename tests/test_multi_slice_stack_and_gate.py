@@ -19,7 +19,11 @@ from topobridge.adapters.stage4_velocity_adapter import (
     load_stage4_field_stack,
     resolve_axial_slice_indices,
 )
-from topobridge.encode.field_to_signature import encode_field_stack
+from topobridge.encode.field_to_signature import (
+    EncoderOutput,
+    encode_field_stack,
+    field_to_signatures,
+)
 from topobridge.ranking import (
     PRIMARY_FEATURES,
     TOPOBRIDGE_STACK_FEATURES,
@@ -237,6 +241,113 @@ class TestMultiSliceStackAggregation:
     def test_resolve_axial_slice_indices_deterministic(self):
         assert resolve_axial_slice_indices(50, n_slices=5) == [5, 15, 24, 34, 44]
         assert resolve_axial_slice_indices(50, slice_indices=[30, 10, 20]) == [10, 20, 30]
+
+    def test_field_to_signatures_include_records_false_matches_true(self, tmp_path):
+        ny, nx = 16, 16
+        y_idx, x_idx = np.mgrid[:ny, :nx]
+        dx = (x_idx - nx / 2).astype(np.float64)
+        dy = (y_idx - ny / 2).astype(np.float64)
+        mag = np.sqrt(dx**2 + dy**2) + 1e-8
+        u = -dy / mag
+        v = dx / mag
+        solid = np.zeros((ny, nx), dtype=np.uint8)
+        solid[:2, :2] = 1
+        scalar = np.full((ny, nx), 12.5, dtype=np.float64)
+
+        p = _write_2d_slice(tmp_path, "include_records_cmp", u, v, solid, scalar=scalar)
+        bundle = load_field_bundle(str(p))
+
+        out_with = field_to_signatures(bundle, include_records=True)
+        out_without = field_to_signatures(bundle, include_records=False)
+
+        assert len(out_with.records) == ny * nx
+        assert out_without.records == []
+        assert out_without.summary == out_with.summary
+        assert out_without.low_signal_threshold == out_with.low_signal_threshold
+        assert np.array_equal(out_without.theta_field, out_with.theta_field, equal_nan=True)
+        assert np.array_equal(out_without.low_signal_mask, out_with.low_signal_mask)
+        assert np.array_equal(out_without.magnitude_field, out_with.magnitude_field)
+
+    @pytest.mark.parametrize(
+        "scalar_kind",
+        ["none", "zeros", "all_nan"],
+    )
+    def test_transverse_max_ratio_none_edge_cases(self, tmp_path, scalar_kind):
+        ny, nx = 8, 8
+        u = np.ones((ny, nx), dtype=np.float64)
+        v = np.full((ny, nx), 0.5, dtype=np.float64)
+        solid = np.zeros((ny, nx), dtype=np.uint8)
+        if scalar_kind == "none":
+            scalar = None
+        elif scalar_kind == "zeros":
+            scalar = np.zeros((ny, nx), dtype=np.float64)
+        else:
+            scalar = np.full((ny, nx), np.nan, dtype=np.float64)
+
+        p = _write_2d_slice(tmp_path, f"scalar_{scalar_kind}", u, v, solid, scalar=scalar)
+        bundle = load_field_bundle(str(p))
+
+        out_true = field_to_signatures(bundle, include_records=True)
+        out_false = field_to_signatures(bundle, include_records=False)
+        assert out_true.summary["transverse_max_ratio"] is None
+        assert out_false.summary["transverse_max_ratio"] is None
+        assert out_false.summary == out_true.summary
+
+    def test_encode_field_stack_skips_record_hashing_with_identical_output(
+        self, tmp_path, monkeypatch
+    ):
+        import topobridge.encode.field_to_signature as fts
+
+        ny, nx = 16, 16
+        y_idx, x_idx = np.mgrid[:ny, :nx]
+        bundles = []
+        for k in range(3):
+            dx = (x_idx - (nx / 2 + k - 1)).astype(np.float64)
+            dy = (y_idx - ny / 2).astype(np.float64)
+            mag = np.sqrt(dx**2 + dy**2) + 1e-8
+            u = -dy / mag
+            v = dx / mag
+            solid = np.zeros((ny, nx), dtype=np.uint8)
+            scalar = np.full((ny, nx), 10.0 + k, dtype=np.float64)
+            p = _write_2d_slice(tmp_path, f"no_hash_slice_{k}", u, v, solid, scalar=scalar)
+            bundles.append(load_field_bundle(str(p)))
+
+        # Compute reference per-slice summaries with full record generation enabled.
+        ref_summaries = [field_to_signatures(b, include_records=True).summary for b in bundles]
+
+        hash_calls = 0
+        orig_record_id = fts._deterministic_record_id
+
+        def _counting_record_id(input_sha256: str, i: int, j: int) -> str:
+            nonlocal hash_calls
+            hash_calls += 1
+            return orig_record_id(input_sha256, i, j)
+
+        monkeypatch.setattr(fts, "_deterministic_record_id", _counting_record_id)
+
+        out = encode_field_stack(bundles, slice_indices=[10, 20, 30], slice_axis="z")
+
+        assert hash_calls == 0
+        assert len(out.slice_outputs) == len(bundles)
+        for enc, ref_summary in zip(out.slice_outputs, ref_summaries):
+            assert isinstance(enc, EncoderOutput)
+            assert enc.records == []
+            assert enc.summary == ref_summary
+
+        # Verify stack_sha256 and summary are bit-identical to full-record stack encoding.
+        orig_fts = fts.field_to_signatures
+
+        def _force_records_fts(bundle, low_signal_threshold_fraction=fts._DEFAULT_LOW_SIGNAL_FRACTION, include_records=True):
+            return orig_fts(
+                bundle,
+                low_signal_threshold_fraction=low_signal_threshold_fraction,
+                include_records=True,
+            )
+
+        monkeypatch.setattr(fts, "field_to_signatures", _force_records_fts)
+        expected_out = encode_field_stack(bundles, slice_indices=[10, 20, 30], slice_axis="z")
+        assert out.stack_sha256 == expected_out.stack_sha256
+        assert out.summary == expected_out.summary
 
 
 class TestPrimarySelectionAndGuardrails:
