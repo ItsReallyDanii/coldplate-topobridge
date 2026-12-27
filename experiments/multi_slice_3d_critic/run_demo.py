@@ -3,9 +3,18 @@
 from __future__ import annotations
 
 import argparse
-import json
+import sys
 from pathlib import Path
 
+EXPERIMENTS_ROOT = Path(__file__).resolve().parents[1]
+if str(EXPERIMENTS_ROOT) not in sys.path:
+    sys.path.insert(0, str(EXPERIMENTS_ROOT))
+
+from _common import (
+    _format_case_observation,
+    _render_critic_cli_summary,
+    _write_json,
+)
 from extract_descriptors import DEFAULT_LOW_SIGNAL_THRESHOLD, extract_case
 from generate_stack import (
     DEFAULT_NX,
@@ -16,6 +25,13 @@ from generate_stack import (
     _normalize_perturbation_config,
     generate_cases,
 )
+
+
+_CASE_OBSERVATION_DETAILS = {
+    "straight_stack": "an identical per-slice analytic baseline with near-zero directional spread",
+    "obstruction_stack": "localized turning that persists across slices as the obstruction shifts",
+    "constriction_stack": "broader slice-wide turning from the breathing constriction stack",
+}
 
 
 def run_demo(
@@ -62,9 +78,7 @@ def run_demo(
             "perturbation": perturbation.to_dict(),
         },
     )
-    with open(output_root / "critic_comparison.json", "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(critic_summary, handle, indent=2, sort_keys=True)
-        handle.write("\n")
+    _write_json(output_root / "critic_comparison.json", critic_summary)
 
     return critic_summary
 
@@ -150,36 +164,24 @@ def _build_critic_summary(
 
 
 def _render_cli_summary(critic_summary: dict[str, object]) -> list[str]:
-    rows = [EXPERIMENT_LABEL]
-    for item in critic_summary["case_summaries"]:
-        rows.append(
+    return _render_critic_cli_summary(
+        experiment_label=EXPERIMENT_LABEL,
+        critic_summary=critic_summary,
+        format_case_row=lambda item: (
             f"{item['case_id']}: {item['provenance_class']} | "
             f"stack_complexity={item['stack_complexity_index']:.6f} | "
             f"slice_mean={item['slice_complexity_mean']:.6f} | "
             f"slice_span={item['slice_complexity_span']:.6f}"
-        )
-    rows.append(
-        "ordering_low_to_high="
-        + ",".join(critic_summary["bounded_critic_summary"]["ordering_low_to_high"])
+        ),
     )
-    rows.append(
-        "recommendation=" + critic_summary["bounded_critic_summary"]["recommendation"]
-    )
-    return rows
 
 
 def _case_observation(item: dict[str, object], role: str) -> str:
-    case_id = item["case_id"]
-    if case_id == "straight_stack":
-        detail = "an identical per-slice analytic baseline with near-zero directional spread"
-    elif case_id == "obstruction_stack":
-        detail = "localized turning that persists across slices as the obstruction shifts"
-    elif case_id == "constriction_stack":
-        detail = "broader slice-wide turning from the breathing constriction stack"
-    else:
-        detail = "descriptor behavior specific to this sandbox geometry"
-
-    return f"{case_id} is the {role}-complexity case: {detail}."
+    return _format_case_observation(
+        item=item,
+        role=role,
+        case_details=_CASE_OBSERVATION_DETAILS,
+    )
 
 
 def main() -> int:

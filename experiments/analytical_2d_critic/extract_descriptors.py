@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from collections.abc import Iterable
 from pathlib import Path
@@ -16,15 +15,7 @@ EXPERIMENTS_ROOT = Path(__file__).resolve().parents[1]
 if str(EXPERIMENTS_ROOT) not in sys.path:
     sys.path.insert(0, str(EXPERIMENTS_ROOT))
 
-from _common import (
-    _build_descriptor_summary,
-    _build_field_contract,
-    _write_json,
-)
-from topobridge.adapters.coldplate_field_loader import load_field_bundle
-from topobridge.encode.field_to_signature import field_to_signatures
-from topobridge.io.bundle_writer import write_signatures_jsonl
-from topobridge.io.schema_validate import validate_field_frame, validate_signature_record
+from _common import _extract_field_artifact
 
 
 EXPERIMENT_LABEL = "EXPERIMENTAL_SANDBOX_ANALYTICAL_2D_CRITIC"
@@ -37,49 +28,16 @@ def extract_case(
     low_signal_threshold: float = DEFAULT_LOW_SIGNAL_THRESHOLD,
 ) -> dict[str, object]:
     """Encode one generated field and emit sandbox descriptor files."""
-    artifact_path = Path(artifact_path).resolve()
-    output_dir = Path(output_dir).resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    sidecar_path = artifact_path.with_suffix(".meta.json")
-    with open(sidecar_path, encoding="utf-8") as handle:
-        raw_meta = json.load(handle)
-
-    case_meta = raw_meta["experimental_case"]
-    bundle = load_field_bundle(str(artifact_path), sidecar_path=str(sidecar_path))
-    encoder_output = field_to_signatures(
-        bundle,
-        low_signal_threshold_fraction=low_signal_threshold,
-    )
-
-    field_contract = _build_field_contract(
+    return _extract_field_artifact(
         artifact_path=artifact_path,
-        bundle=bundle,
-        encoder_output=encoder_output,
-        raw_meta=raw_meta,
-    )
-    validate_field_frame(field_contract)
-
-    summary = dict(encoder_output.summary)
-    summary.update(
-        {
-            "experimental_label": EXPERIMENT_LABEL,
-            "sandbox_status": "EXPERIMENTAL_SANDBOX",
-            "provenance_class": case_meta["provenance_class"],
-            "geometry_case": case_meta["geometry_case"],
-            "scope_guardrail": (
-                "Bridge-style summary only. This does NOT validate TopoStream semantics, "
-                "fluid vortices, or 3D TPMS ranking."
-            ),
-        }
-    )
-
-    descriptor_summary = _build_descriptor_summary(
-        bundle=bundle,
-        encoder_output=encoder_output,
-        case_meta=case_meta,
-        descriptor_schema_id="experimental_2d_critic_descriptor_summary",
+        output_dir=output_dir,
+        low_signal_threshold=low_signal_threshold,
         experimental_label=EXPERIMENT_LABEL,
+        descriptor_schema_id="experimental_2d_critic_descriptor_summary",
+        scope_guardrail=(
+            "Bridge-style summary only. This does NOT validate TopoStream semantics, "
+            "fluid vortices, or 3D TPMS ranking."
+        ),
         format_note=(
             "Bridge-style descriptor summary only. Field records resemble the existing bridge "
             "format, but this is not a TopoStream semantic integration."
@@ -89,28 +47,6 @@ def extract_case(
             "cases only. It is not a performance score and not a TPMS ranking signal."
         ),
     )
-
-    _write_json(output_dir / "field_contract.json", field_contract)
-
-    def _validated_records():
-        for record in encoder_output.records:
-            validate_signature_record(record.to_dict())
-            yield record
-
-    write_signatures_jsonl(output_dir / "signatures.jsonl", _validated_records())
-    _write_json(output_dir / "summary.json", summary)
-    _write_json(output_dir / "descriptor_summary.json", descriptor_summary)
-
-    return {
-        "case_id": case_meta["case_id"],
-        "geometry_case": case_meta["geometry_case"],
-        "provenance_class": case_meta["provenance_class"],
-        "field_contract_path": str(output_dir / "field_contract.json"),
-        "summary_path": str(output_dir / "summary.json"),
-        "descriptor_summary_path": str(output_dir / "descriptor_summary.json"),
-        "summary": summary,
-        "descriptor_summary": descriptor_summary,
-    }
 
 
 def _format_cli_rows(result: dict[str, object]) -> Iterable[str]:

@@ -11,7 +11,7 @@ import io
 import json
 import subprocess
 import zipfile
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import numpy as np
@@ -314,3 +314,166 @@ def _build_descriptor_summary(
         }
     )
     return summary
+
+
+def _resolve_extra_fields(
+    extra_fields: dict[str, object]
+    | Callable[[dict[str, object], object], dict[str, object]]
+    | None,
+    case_meta: dict[str, object],
+    encoder_output: object,
+) -> dict[str, object] | None:
+    if extra_fields is None:
+        return None
+    if callable(extra_fields):
+        return extra_fields(case_meta, encoder_output)
+    return extra_fields
+
+
+def _extract_field_artifact(
+    artifact_path: Path,
+    output_dir: Path,
+    low_signal_threshold: float,
+    *,
+    experimental_label: str,
+    descriptor_schema_id: str,
+    scope_guardrail: str,
+    format_note: str,
+    interpretation_note: str,
+    extra_prefix_tokens: Iterable[str] = (),
+    extra_summary_fields: dict[str, object]
+    | Callable[[dict[str, object], object], dict[str, object]]
+    | None = None,
+    extra_descriptor_fields: dict[str, object]
+    | Callable[[dict[str, object], object], dict[str, object]]
+    | None = None,
+    extra_result_fields: dict[str, object]
+    | Callable[[dict[str, object], object], dict[str, object]]
+    | None = None,
+) -> dict[str, object]:
+    """Encode one sandbox field artifact, validate outputs, and write JSON/JSONL files."""
+    from topobridge.adapters.coldplate_field_loader import load_field_bundle
+    from topobridge.encode.field_to_signature import field_to_signatures
+    from topobridge.io.bundle_writer import write_signatures_jsonl
+    from topobridge.io.schema_validate import (
+        validate_field_frame,
+        validate_signature_record,
+    )
+
+    artifact_path = Path(artifact_path).resolve()
+    output_dir = Path(output_dir).resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    sidecar_path = artifact_path.with_suffix(".meta.json")
+    with open(sidecar_path, encoding="utf-8") as handle:
+        raw_meta = json.load(handle)
+
+    case_meta = raw_meta["experimental_case"]
+    bundle = load_field_bundle(str(artifact_path), sidecar_path=str(sidecar_path))
+    encoder_output = field_to_signatures(
+        bundle,
+        low_signal_threshold_fraction=low_signal_threshold,
+    )
+
+    field_contract = _build_field_contract(
+        artifact_path=artifact_path,
+        bundle=bundle,
+        encoder_output=encoder_output,
+        raw_meta=raw_meta,
+    )
+    validate_field_frame(field_contract)
+
+    resolved_summary_fields = _resolve_extra_fields(
+        extra_summary_fields, case_meta, encoder_output
+    )
+    summary = dict(encoder_output.summary)
+    summary.update(
+        {
+            "experimental_label": experimental_label,
+            "sandbox_status": "EXPERIMENTAL_SANDBOX",
+            "provenance_class": case_meta["provenance_class"],
+            "geometry_case": case_meta["geometry_case"],
+            "scope_guardrail": scope_guardrail,
+        }
+    )
+    if resolved_summary_fields:
+        summary.update(resolved_summary_fields)
+
+    resolved_descriptor_fields = _resolve_extra_fields(
+        extra_descriptor_fields, case_meta, encoder_output
+    )
+    descriptor_summary = _build_descriptor_summary(
+        bundle=bundle,
+        encoder_output=encoder_output,
+        case_meta=case_meta,
+        descriptor_schema_id=descriptor_schema_id,
+        experimental_label=experimental_label,
+        format_note=format_note,
+        interpretation_note=interpretation_note,
+        extra_prefix_tokens=extra_prefix_tokens,
+        extra_fields=resolved_descriptor_fields,
+    )
+
+    _write_json(output_dir / "field_contract.json", field_contract)
+
+    def _validated_records():
+        for record in encoder_output.records:
+            validate_signature_record(record.to_dict())
+            yield record
+
+    write_signatures_jsonl(output_dir / "signatures.jsonl", _validated_records())
+    _write_json(output_dir / "summary.json", summary)
+    _write_json(output_dir / "descriptor_summary.json", descriptor_summary)
+
+    result: dict[str, object] = {
+        "case_id": case_meta["case_id"],
+        "geometry_case": case_meta["geometry_case"],
+        "provenance_class": case_meta["provenance_class"],
+    }
+    resolved_result_fields = _resolve_extra_fields(
+        extra_result_fields, case_meta, encoder_output
+    )
+    if resolved_result_fields:
+        result.update(resolved_result_fields)
+    result.update(
+        {
+            "field_contract_path": str(output_dir / "field_contract.json"),
+            "summary_path": str(output_dir / "summary.json"),
+            "descriptor_summary_path": str(output_dir / "descriptor_summary.json"),
+            "summary": summary,
+            "descriptor_summary": descriptor_summary,
+        }
+    )
+    return result
+
+
+_DEFAULT_CASE_OBSERVATION_DETAIL = "descriptor behavior specific to this sandbox geometry"
+
+
+def _render_critic_cli_summary(
+    experiment_label: str,
+    critic_summary: dict[str, object],
+    format_case_row: Callable[[dict[str, object]], str],
+) -> list[str]:
+    rows = [experiment_label]
+    for item in critic_summary["case_summaries"]:
+        rows.append(format_case_row(item))
+    rows.append(
+        "ordering_low_to_high="
+        + ",".join(critic_summary["bounded_critic_summary"]["ordering_low_to_high"])
+    )
+    rows.append(
+        "recommendation=" + critic_summary["bounded_critic_summary"]["recommendation"]
+    )
+    return rows
+
+
+def _format_case_observation(
+    item: dict[str, object],
+    role: str,
+    case_details: dict[str, str],
+    fallback_detail: str = _DEFAULT_CASE_OBSERVATION_DETAIL,
+) -> str:
+    case_id = str(item["case_id"])
+    detail = case_details.get(case_id, fallback_detail)
+    return f"{case_id} is the {role}-complexity case: {detail}."
