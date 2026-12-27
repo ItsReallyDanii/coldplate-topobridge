@@ -31,7 +31,6 @@ CLAIM TIERS for this adapter:
   NOT_PROVEN: z=25 (mid-slice) is the physically representative cross-section
 """
 
-import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -41,6 +40,7 @@ from typing import Any
 import numpy as np
 
 from topobridge.adapters.coldplate_field_loader import FieldBundle, FieldProvenance
+from topobridge.io.provenance import compute_file_sha256
 
 # Sentinel for solid detection threshold fraction of max velocity magnitude
 _SOLID_DETECTION_FRACTION = 1e-3
@@ -89,7 +89,7 @@ def _load_stage4_volume(velocity_field_path: str, provenance_path: str) -> _Stag
         raise FileNotFoundError(f"provenance.json not found: {prov_path}")
 
     # --- Hash the raw file once ---
-    input_sha256 = _sha256_file(vel_path)
+    input_sha256 = compute_file_sha256(vel_path)
 
     # --- Load arrays inside a context manager (read-only, no parent-repo import) ---
     required_keys = ("vx", "vy", "vz")
@@ -285,14 +285,6 @@ def _parse_stage4_provenance(
         raw = json.load(f)
 
     return _build_stage4_provenance(raw, grid_nx, grid_ny, slice_axis, slice_index)
-
-
-def _sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def _check_slice_index(sidx: int, dim_size: int, axis: str) -> None:

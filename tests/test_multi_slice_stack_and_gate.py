@@ -381,7 +381,7 @@ class TestMultiSliceStackAggregation:
         )
 
         orig_np_load = stage4_velocity_adapter.np.load
-        orig_sha256 = stage4_velocity_adapter._sha256_file
+        orig_sha256 = stage4_velocity_adapter.compute_file_sha256
         orig_json_load = stage4_velocity_adapter.json.load
 
         for axis, indices in (("x", [1, 3, 6]), ("y", [1, 4, 8]), ("z", [1, 5, 10])):
@@ -403,7 +403,9 @@ class TestMultiSliceStackAggregation:
                 return orig_json_load(*args, **kwargs)
 
             monkeypatch.setattr(stage4_velocity_adapter.np, "load", _counting_np_load)
-            monkeypatch.setattr(stage4_velocity_adapter, "_sha256_file", _counting_sha256)
+            monkeypatch.setattr(
+                stage4_velocity_adapter, "compute_file_sha256", _counting_sha256
+            )
             monkeypatch.setattr(stage4_velocity_adapter.json, "load", _counting_json_load)
 
             stack_bundles, resolved = load_stage4_field_stack(
@@ -420,7 +422,9 @@ class TestMultiSliceStackAggregation:
 
             # Restore originals before comparing against single-slice loader
             monkeypatch.setattr(stage4_velocity_adapter.np, "load", orig_np_load)
-            monkeypatch.setattr(stage4_velocity_adapter, "_sha256_file", orig_sha256)
+            monkeypatch.setattr(
+                stage4_velocity_adapter, "compute_file_sha256", orig_sha256
+            )
             monkeypatch.setattr(stage4_velocity_adapter.json, "load", orig_json_load)
 
             for sidx, bundle in zip(indices, stack_bundles):

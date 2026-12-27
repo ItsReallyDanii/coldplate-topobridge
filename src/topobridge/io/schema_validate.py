@@ -58,6 +58,17 @@ def _get_validator(schema_name: str) -> Any:
     return _build_validator(schema_path)
 
 
+def _validate_against_schema(record: dict, schema_name: str) -> None:
+    """Validate a record against a named bridge-local schema."""
+    if not _JSONSCHEMA_AVAILABLE:
+        raise ImportError(
+            "jsonschema is required for schema validation. "
+            "Install with: pip install jsonschema"
+        )
+    validator = _get_validator(schema_name)
+    validator.validate(record)
+
+
 def validate_field_frame(record: dict) -> None:
     """Validate a field_contract.json record against bridge_field_frame.schema.json.
 
@@ -69,13 +80,7 @@ def validate_field_frame(record: dict) -> None:
         ImportError: If jsonschema is not installed.
         FileNotFoundError: If schema file not found.
     """
-    if not _JSONSCHEMA_AVAILABLE:
-        raise ImportError(
-            "jsonschema is required for schema validation. "
-            "Install with: pip install jsonschema"
-        )
-    validator = _get_validator("bridge_field_frame")
-    validator.validate(record)
+    _validate_against_schema(record, "bridge_field_frame")
 
 
 def validate_signature_record(record: dict) -> None:
@@ -87,13 +92,7 @@ def validate_signature_record(record: dict) -> None:
     Raises:
         jsonschema.ValidationError: If validation fails.
     """
-    if not _JSONSCHEMA_AVAILABLE:
-        raise ImportError(
-            "jsonschema is required for schema validation. "
-            "Install with: pip install jsonschema"
-        )
-    validator = _get_validator("bridge_signature_stream")
-    validator.validate(record)
+    _validate_against_schema(record, "bridge_signature_stream")
 
 
 def _is_safe_bundle_filename(fname: Any, bundle_dir: Path) -> bool:
