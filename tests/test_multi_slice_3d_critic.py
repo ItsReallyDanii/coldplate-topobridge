@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +30,8 @@ if _exp_str in sys.path:
     sys.path.remove(_exp_str)
 sys.path.insert(0, _exp_str)
 
+from extract_descriptors import extract_case  # noqa: E402 — must follow path fixup
+from generate_stack import SliceArtifact, StackArtifact, generate_cases  # noqa: E402
 from run_demo import run_demo  # noqa: E402 — must follow path fixup
 from topobridge.adapters import stage4_velocity_adapter  # noqa: E402
 
@@ -143,3 +148,150 @@ def test_multi_slice_3d_critic_demo_does_not_depend_on_stage4_files(tmp_path, mo
         manifest = _load_json(tmp_path / "run" / "fields" / case_id / "stack_manifest.json")
         assert manifest["source_stage"] == "experimental_multi_slice_3d_critic"
         assert "stage4" not in json.dumps(manifest).lower()
+
+
+def _make_stub_stack(tmp_path: Path, slice_ids: list[str]) -> StackArtifact:
+    manifest_path = tmp_path / "fields" / "straight_stack" / "stack_manifest.json"
+    slice_artifacts = [
+        SliceArtifact(
+            case_id="straight_stack",
+            slice_id=slice_id,
+            slice_index=idx,
+            z_position=float(idx),
+            geometry_case="straight",
+            provenance_class="EXACT_ANALYTIC",
+            npz_path=manifest_path.parent / f"slice_{idx:02d}.npz",
+            meta_path=manifest_path.parent / f"slice_{idx:02d}.meta.json",
+        )
+        for idx, slice_id in enumerate(slice_ids)
+    ]
+    return StackArtifact(
+        case_id="straight_stack",
+        geometry_case="straight",
+        provenance_class="EXACT_ANALYTIC",
+        description="stub",
+        physics_note="stub",
+        manifest_path=manifest_path,
+        slice_artifacts=slice_artifacts,
+    )
+
+
+@pytest.mark.parametrize(
+    "bad_slice_id",
+    [
+        "../../escaped_canary_dir",
+        "/tmp/escaped_canary_dir",
+        ".",
+        "..",
+        "nested/slice_00",
+        "nested\\slice_00",
+        "..\\..\\escaped_canary_dir",
+        "",
+        "slice_00\x00",
+        "slice_00\n",
+    ],
+)
+def test_extract_case_rejects_invalid_slice_ids(tmp_path, bad_slice_id):
+    out_dir = tmp_path / "nested_out" / "results"
+    stack = _make_stub_stack(tmp_path, [bad_slice_id])
+
+    with pytest.raises(ValueError, match="Invalid slice_id"):
+        extract_case(stack, out_dir)
+
+    assert not (tmp_path / "escaped_canary_dir").exists()
+    assert not (out_dir.parent / "escaped_canary_dir").exists()
+    assert not out_dir.exists()
+
+
+def test_extract_case_rejects_duplicate_slice_ids(tmp_path):
+    out_dir = tmp_path / "results"
+    stack = _make_stub_stack(tmp_path, ["slice_00", "slice_00"])
+
+    with pytest.raises(ValueError, match="Duplicate slice_id"):
+        extract_case(stack, out_dir)
+
+    assert not out_dir.exists()
+
+
+def test_extract_case_rejects_symlink_escape_in_slices_root(tmp_path):
+    outside_dir = tmp_path / "outside_target"
+    outside_dir.mkdir()
+    out_dir = tmp_path / "results"
+    slices_root = out_dir / "slices"
+    slices_root.mkdir(parents=True)
+    (slices_root / "slice_00").symlink_to(outside_dir, target_is_directory=True)
+
+    stack = _make_stub_stack(tmp_path, ["slice_00"])
+
+    with pytest.raises(ValueError, match="escapes"):
+        extract_case(stack, out_dir)
+
+    assert list(outside_dir.iterdir()) == []
+
+
+def test_extract_case_rejects_symlinked_slices_root(tmp_path):
+    outside_dir = tmp_path / "outside_slices_root"
+    outside_dir.mkdir()
+    out_dir = tmp_path / "results"
+    out_dir.mkdir()
+    (out_dir / "slices").symlink_to(outside_dir, target_is_directory=True)
+
+    stack = _make_stub_stack(tmp_path, ["slice_00"])
+
+    with pytest.raises(ValueError, match="escapes"):
+        extract_case(stack, out_dir)
+
+    assert list(outside_dir.iterdir()) == []
+
+
+def test_extract_descriptors_cli_rejects_traversal_and_duplicates(tmp_path):
+    stage_dir = tmp_path / "stage"
+    stacks = generate_cases(stage_dir, nx=16, ny=12, n_slices=3)
+    manifest_path = stacks[0].manifest_path
+    out_dir = tmp_path / "out_parent" / "out_dir"
+    escaped_canary = out_dir.parent / "escaped_canary_dir"
+
+    manifest_data = _load_json(manifest_path)
+    original_slice_0 = manifest_data["slice_artifacts"][0]["slice_id"]
+    manifest_data["slice_artifacts"][0]["slice_id"] = "../../escaped_canary_dir"
+    manifest_path.write_text(json.dumps(manifest_data, indent=2), encoding="utf-8")
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(_EXPERIMENT_ROOT / "extract_descriptors.py"),
+            str(manifest_path),
+            "--output-dir",
+            str(out_dir),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert "Invalid slice_id" in proc.stderr
+    assert not escaped_canary.exists()
+    assert not (tmp_path / "escaped_canary_dir").exists()
+    assert not out_dir.exists()
+
+    # Duplicate slice_id in manifest should also fail non-zero without writing outputs.
+    manifest_data["slice_artifacts"][0]["slice_id"] = original_slice_0
+    manifest_data["slice_artifacts"][1]["slice_id"] = original_slice_0
+    manifest_path.write_text(json.dumps(manifest_data, indent=2), encoding="utf-8")
+
+    dup_proc = subprocess.run(
+        [
+            sys.executable,
+            str(_EXPERIMENT_ROOT / "extract_descriptors.py"),
+            str(manifest_path),
+            "--output-dir",
+            str(out_dir),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dup_proc.returncode != 0
+    assert "Duplicate slice_id" in dup_proc.stderr
+    assert not out_dir.exists()
+

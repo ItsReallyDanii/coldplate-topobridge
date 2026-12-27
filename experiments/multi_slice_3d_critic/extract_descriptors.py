@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
-from typing import Dict, Iterable, List
+from typing import Dict, Iterable, List, Set, Tuple
 
 import numpy as np
 
@@ -23,6 +24,22 @@ from generate_stack import EXPERIMENT_LABEL, SliceArtifact, StackArtifact
 
 
 DEFAULT_LOW_SIGNAL_THRESHOLD = 0.01
+_VALID_SLICE_ID_RE = re.compile(r"\A[A-Za-z0-9._-]+\Z")
+
+
+def _validate_slice_id(slice_id: object) -> str:
+    """Validate that slice_id is a single safe path component."""
+    if not isinstance(slice_id, str) or not slice_id:
+        raise ValueError(f"Invalid slice_id {slice_id!r}: must be a non-empty string.")
+    if slice_id in {".", ".."} or "\x00" in slice_id or "/" in slice_id or "\\" in slice_id:
+        raise ValueError(
+            f"Invalid slice_id {slice_id!r}: must be a single safe path component."
+        )
+    if Path(slice_id).is_absolute() or _VALID_SLICE_ID_RE.fullmatch(slice_id) is None:
+        raise ValueError(
+            f"Invalid slice_id {slice_id!r}: must match ^[A-Za-z0-9._-]+$."
+        )
+    return slice_id
 
 
 def extract_case(
@@ -32,14 +49,32 @@ def extract_case(
 ) -> Dict[str, object]:
     """Encode one generated stack and emit sandbox descriptor files."""
     output_dir = Path(output_dir).resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
+    slices_root = (output_dir / "slices").resolve()
+    if not slices_root.is_relative_to(output_dir) or slices_root == output_dir:
+        raise ValueError(
+            f"Resolved slices directory {slices_root} escapes output directory {output_dir}."
+        )
 
-    slice_results: List[Dict[str, object]] = []
-    slices_root = output_dir / "slices"
+    seen_slice_ids: Set[str] = set()
+    validated_slices: List[Tuple[SliceArtifact, Path]] = []
+    for slice_artifact in stack_artifact.slice_artifacts:
+        slice_id = _validate_slice_id(slice_artifact.slice_id)
+        if slice_id in seen_slice_ids:
+            raise ValueError(f"Duplicate slice_id in stack: {slice_id!r}.")
+        seen_slice_ids.add(slice_id)
+
+        slice_output_dir = (slices_root / slice_id).resolve()
+        if not slice_output_dir.is_relative_to(slices_root) or slice_output_dir == slices_root:
+            raise ValueError(
+                f"Resolved slice output directory {slice_output_dir} escapes {slices_root}."
+            )
+        validated_slices.append((slice_artifact, slice_output_dir))
+
+    output_dir.mkdir(parents=True, exist_ok=True)
     slices_root.mkdir(exist_ok=True)
 
-    for slice_artifact in stack_artifact.slice_artifacts:
-        slice_output_dir = slices_root / slice_artifact.slice_id
+    slice_results: List[Dict[str, object]] = []
+    for slice_artifact, slice_output_dir in validated_slices:
         slice_results.append(
             extract_slice(
                 artifact_path=slice_artifact.npz_path,
@@ -543,19 +578,25 @@ def main() -> int:
     with open(manifest_path, "r", encoding="utf-8") as handle:
         manifest = json.load(handle)
 
-    slice_artifacts = [
-        SliceArtifact(
-            case_id=manifest["case_id"],
-            slice_id=item["slice_id"],
-            slice_index=item["slice_index"],
-            z_position=item["z_position"],
-            geometry_case=manifest["geometry_case"],
-            provenance_class=manifest["provenance_class"],
-            npz_path=manifest_path.parent / Path(item["artifact"]).name,
-            meta_path=manifest_path.parent / Path(item["meta"]).name,
+    seen_slice_ids: Set[str] = set()
+    slice_artifacts: List[SliceArtifact] = []
+    for item in manifest["slice_artifacts"]:
+        slice_id = _validate_slice_id(item["slice_id"])
+        if slice_id in seen_slice_ids:
+            raise ValueError(f"Duplicate slice_id in stack manifest: {slice_id!r}.")
+        seen_slice_ids.add(slice_id)
+        slice_artifacts.append(
+            SliceArtifact(
+                case_id=manifest["case_id"],
+                slice_id=slice_id,
+                slice_index=item["slice_index"],
+                z_position=item["z_position"],
+                geometry_case=manifest["geometry_case"],
+                provenance_class=manifest["provenance_class"],
+                npz_path=manifest_path.parent / Path(item["artifact"]).name,
+                meta_path=manifest_path.parent / Path(item["meta"]).name,
+            )
         )
-        for item in manifest["slice_artifacts"]
-    ]
     stack_artifact = StackArtifact(
         case_id=manifest["case_id"],
         geometry_case=manifest["geometry_case"],
