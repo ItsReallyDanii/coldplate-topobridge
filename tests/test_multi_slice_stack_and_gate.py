@@ -14,12 +14,19 @@ from typing import Any
 import numpy as np
 import pytest
 
+from topobridge.adapters import stage4_velocity_adapter
 from topobridge.adapters.coldplate_field_loader import load_field_bundle
 from topobridge.adapters.stage4_velocity_adapter import (
+    Stage4SliceConfig,
+    load_stage4_field_bundle,
     load_stage4_field_stack,
     resolve_axial_slice_indices,
 )
-from topobridge.encode.field_to_signature import encode_field_stack
+from topobridge.encode.field_to_signature import (
+    EncoderOutput,
+    encode_field_stack,
+    field_to_signatures,
+)
 from topobridge.ranking import (
     PRIMARY_FEATURES,
     TOPOBRIDGE_STACK_FEATURES,
@@ -237,6 +244,279 @@ class TestMultiSliceStackAggregation:
     def test_resolve_axial_slice_indices_deterministic(self):
         assert resolve_axial_slice_indices(50, n_slices=5) == [5, 15, 24, 34, 44]
         assert resolve_axial_slice_indices(50, slice_indices=[30, 10, 20]) == [10, 20, 30]
+
+    def test_field_to_signatures_include_records_false_matches_true(self, tmp_path):
+        ny, nx = 16, 16
+        y_idx, x_idx = np.mgrid[:ny, :nx]
+        dx = (x_idx - nx / 2).astype(np.float64)
+        dy = (y_idx - ny / 2).astype(np.float64)
+        mag = np.sqrt(dx**2 + dy**2) + 1e-8
+        u = -dy / mag
+        v = dx / mag
+        solid = np.zeros((ny, nx), dtype=np.uint8)
+        solid[:2, :2] = 1
+        scalar = np.full((ny, nx), 12.5, dtype=np.float64)
+
+        p = _write_2d_slice(tmp_path, "include_records_cmp", u, v, solid, scalar=scalar)
+        bundle = load_field_bundle(str(p))
+
+        out_with = field_to_signatures(bundle, include_records=True)
+        out_without = field_to_signatures(bundle, include_records=False)
+
+        assert len(out_with.records) == ny * nx
+        assert out_without.records == []
+        assert out_without.summary == out_with.summary
+        assert out_without.low_signal_threshold == out_with.low_signal_threshold
+        assert np.array_equal(out_without.theta_field, out_with.theta_field, equal_nan=True)
+        assert np.array_equal(out_without.low_signal_mask, out_with.low_signal_mask)
+        assert np.array_equal(out_without.magnitude_field, out_with.magnitude_field)
+
+    @pytest.mark.parametrize(
+        "scalar_kind",
+        ["none", "zeros", "all_nan"],
+    )
+    def test_transverse_max_ratio_none_edge_cases(self, tmp_path, scalar_kind):
+        ny, nx = 8, 8
+        u = np.ones((ny, nx), dtype=np.float64)
+        v = np.full((ny, nx), 0.5, dtype=np.float64)
+        solid = np.zeros((ny, nx), dtype=np.uint8)
+        if scalar_kind == "none":
+            scalar = None
+        elif scalar_kind == "zeros":
+            scalar = np.zeros((ny, nx), dtype=np.float64)
+        else:
+            scalar = np.full((ny, nx), np.nan, dtype=np.float64)
+
+        p = _write_2d_slice(tmp_path, f"scalar_{scalar_kind}", u, v, solid, scalar=scalar)
+        bundle = load_field_bundle(str(p))
+
+        out_true = field_to_signatures(bundle, include_records=True)
+        out_false = field_to_signatures(bundle, include_records=False)
+        assert out_true.summary["transverse_max_ratio"] is None
+        assert out_false.summary["transverse_max_ratio"] is None
+        assert out_false.summary == out_true.summary
+
+    def test_encode_field_stack_skips_record_hashing_with_identical_output(
+        self, tmp_path, monkeypatch
+    ):
+        import topobridge.encode.field_to_signature as fts
+
+        ny, nx = 16, 16
+        y_idx, x_idx = np.mgrid[:ny, :nx]
+        bundles = []
+        for k in range(3):
+            dx = (x_idx - (nx / 2 + k - 1)).astype(np.float64)
+            dy = (y_idx - ny / 2).astype(np.float64)
+            mag = np.sqrt(dx**2 + dy**2) + 1e-8
+            u = -dy / mag
+            v = dx / mag
+            solid = np.zeros((ny, nx), dtype=np.uint8)
+            scalar = np.full((ny, nx), 10.0 + k, dtype=np.float64)
+            p = _write_2d_slice(tmp_path, f"no_hash_slice_{k}", u, v, solid, scalar=scalar)
+            bundles.append(load_field_bundle(str(p)))
+
+        # Compute reference per-slice summaries with full record generation enabled.
+        ref_summaries = [field_to_signatures(b, include_records=True).summary for b in bundles]
+
+        hash_calls = 0
+        orig_record_id = fts._deterministic_record_id
+
+        def _counting_record_id(input_sha256: str, i: int, j: int) -> str:
+            nonlocal hash_calls
+            hash_calls += 1
+            return orig_record_id(input_sha256, i, j)
+
+        monkeypatch.setattr(fts, "_deterministic_record_id", _counting_record_id)
+
+        out = encode_field_stack(bundles, slice_indices=[10, 20, 30], slice_axis="z")
+
+        assert hash_calls == 0
+        assert len(out.slice_outputs) == len(bundles)
+        for enc, ref_summary in zip(out.slice_outputs, ref_summaries):
+            assert isinstance(enc, EncoderOutput)
+            assert enc.records == []
+            assert enc.summary == ref_summary
+
+        # Verify stack_sha256 and summary are bit-identical to full-record stack encoding.
+        orig_fts = fts.field_to_signatures
+
+        def _force_records_fts(bundle, low_signal_threshold_fraction=fts._DEFAULT_LOW_SIGNAL_FRACTION, include_records=True):
+            return orig_fts(
+                bundle,
+                low_signal_threshold_fraction=low_signal_threshold_fraction,
+                include_records=True,
+            )
+
+        monkeypatch.setattr(fts, "field_to_signatures", _force_records_fts)
+        expected_out = encode_field_stack(bundles, slice_indices=[10, 20, 30], slice_axis="z")
+        assert out.stack_sha256 == expected_out.stack_sha256
+        assert out.summary == expected_out.summary
+
+    def test_stage4_stack_loads_npz_hashes_and_parses_provenance_once(
+        self, tmp_path, monkeypatch
+    ):
+        rng = np.random.default_rng(123)
+        vx = rng.standard_normal((8, 10, 12), dtype=np.float64)
+        vy = rng.standard_normal((8, 10, 12), dtype=np.float64)
+        vz = rng.standard_normal((8, 10, 12), dtype=np.float64)
+        # Include exact zero-velocity solid cells
+        vx[:2, :2, :] = 0.0
+        vy[:2, :2, :] = 0.0
+        vz[:2, :2, :] = 0.0
+
+        vel_path = tmp_path / "velocity_field.npz"
+        prov_path = tmp_path / "provenance.json"
+        np.savez_compressed(str(vel_path), vx=vx, vy=vy, vz=vz)
+        prov_path.write_text(
+            json.dumps(
+                {
+                    "candidate_id": "synthetic_cand",
+                    "stage": "stage4_sim",
+                    "git_sha": "deadbeef1234",
+                    "timestamp": "2026-03-10T17:00:00Z",
+                    "simulation": {"grid": {"voxel_size_mm": 0.25}},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        orig_np_load = stage4_velocity_adapter.np.load
+        orig_sha256 = stage4_velocity_adapter.compute_file_sha256
+        orig_json_load = stage4_velocity_adapter.json.load
+
+        for axis, indices in (("x", [1, 3, 6]), ("y", [1, 4, 8]), ("z", [1, 5, 10])):
+            opened_handles = []
+            counts = {"np_load": 0, "sha256": 0, "json_load": 0}
+
+            def _counting_np_load(*args, **kwargs):
+                counts["np_load"] += 1
+                handle = orig_np_load(*args, **kwargs)
+                opened_handles.append(handle)
+                return handle
+
+            def _counting_sha256(*args, **kwargs):
+                counts["sha256"] += 1
+                return orig_sha256(*args, **kwargs)
+
+            def _counting_json_load(*args, **kwargs):
+                counts["json_load"] += 1
+                return orig_json_load(*args, **kwargs)
+
+            monkeypatch.setattr(stage4_velocity_adapter.np, "load", _counting_np_load)
+            monkeypatch.setattr(
+                stage4_velocity_adapter, "compute_file_sha256", _counting_sha256
+            )
+            monkeypatch.setattr(stage4_velocity_adapter.json, "load", _counting_json_load)
+
+            stack_bundles, resolved = load_stage4_field_stack(
+                str(vel_path),
+                str(prov_path),
+                slice_axis=axis,
+                slice_indices=indices,
+            )
+
+            assert resolved == indices
+            assert counts == {"np_load": 1, "sha256": 1, "json_load": 1}
+            assert len(opened_handles) == 1
+            assert opened_handles[0].fid is None
+
+            # Restore originals before comparing against single-slice loader
+            monkeypatch.setattr(stage4_velocity_adapter.np, "load", orig_np_load)
+            monkeypatch.setattr(
+                stage4_velocity_adapter, "compute_file_sha256", orig_sha256
+            )
+            monkeypatch.setattr(stage4_velocity_adapter.json, "load", orig_json_load)
+
+            for sidx, bundle in zip(indices, stack_bundles):
+                single = load_stage4_field_bundle(
+                    Stage4SliceConfig(
+                        velocity_field_path=str(vel_path),
+                        provenance_path=str(prov_path),
+                        slice_axis=axis,
+                        slice_index=sidx,
+                    )
+                )
+                assert np.array_equal(bundle.u, single.u)
+                assert np.array_equal(bundle.v, single.v)
+                assert np.array_equal(bundle.solid_mask, single.solid_mask)
+                assert bundle.scalar is not None and single.scalar is not None
+                assert np.array_equal(bundle.scalar, single.scalar)
+                assert bundle.provenance.to_dict() == single.provenance.to_dict()
+                assert bundle.input_path == single.input_path
+                assert bundle.input_sha256 == single.input_sha256
+                # Sliced arrays must be independent copies (no shared 3D base)
+                assert bundle.u.base is None
+                assert bundle.v.base is None
+                assert bundle.scalar.base is None
+
+            # Mutating one slice's preprocessing list must not affect other slices
+            stack_bundles[0].provenance.preprocessing.append("mutated")
+            assert "mutated" not in stack_bundles[1].provenance.preprocessing
+
+    def test_stage4_loaders_close_npz_handle_on_success_and_validation_errors(
+        self, tmp_path, monkeypatch
+    ):
+        prov_path = tmp_path / "provenance.json"
+        prov_path.write_text(json.dumps({"candidate_id": "err_test"}), encoding="utf-8")
+
+        orig_np_load = stage4_velocity_adapter.np.load
+        opened_handles = []
+
+        def _tracking_np_load(*args, **kwargs):
+            handle = orig_np_load(*args, **kwargs)
+            opened_handles.append(handle)
+            return handle
+
+        monkeypatch.setattr(stage4_velocity_adapter.np, "load", _tracking_np_load)
+
+        # 1. Valid single-slice bundle closes handle
+        valid_vel = tmp_path / "valid.npz"
+        arr = np.ones((4, 4, 4), dtype=np.float64)
+        np.savez_compressed(str(valid_vel), vx=arr, vy=arr, vz=arr)
+        load_stage4_field_bundle(
+            Stage4SliceConfig(
+                velocity_field_path=str(valid_vel),
+                provenance_path=str(prov_path),
+            )
+        )
+        assert len(opened_handles) == 1
+        assert opened_handles[-1].fid is None
+
+        # 2. Missing required key closes handle
+        missing_key_vel = tmp_path / "missing_key.npz"
+        np.savez_compressed(str(missing_key_vel), vx=arr, vy=arr)
+        with pytest.raises(ValueError, match="missing key 'vz'"):
+            load_stage4_field_stack(str(missing_key_vel), str(prov_path))
+        assert opened_handles[-1].fid is None
+
+        # 3. Non-3D array closes handle
+        bad_ndim_vel = tmp_path / "bad_ndim.npz"
+        arr_2d = np.ones((4, 4), dtype=np.float64)
+        np.savez_compressed(str(bad_ndim_vel), vx=arr_2d, vy=arr_2d, vz=arr_2d)
+        with pytest.raises(ValueError, match="Expected 3D arrays"):
+            load_stage4_field_stack(str(bad_ndim_vel), str(prov_path))
+        assert opened_handles[-1].fid is None
+
+        # 4. Mismatched shapes closes handle
+        bad_shape_vel = tmp_path / "bad_shape.npz"
+        np.savez_compressed(
+            str(bad_shape_vel),
+            vx=arr,
+            vy=np.ones((4, 4, 3), dtype=np.float64),
+            vz=arr,
+        )
+        with pytest.raises(ValueError, match="must all have the same shape"):
+            load_stage4_field_stack(str(bad_shape_vel), str(prov_path))
+        assert opened_handles[-1].fid is None
+
+        # 5. Out-of-range slice_indices in resolve_axial_slice_indices closes handle
+        with pytest.raises(ValueError, match="out of range"):
+            load_stage4_field_stack(
+                str(valid_vel),
+                str(prov_path),
+                slice_indices=[99],
+            )
+        assert opened_handles[-1].fid is None
 
 
 class TestPrimarySelectionAndGuardrails:

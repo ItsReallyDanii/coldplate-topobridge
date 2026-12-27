@@ -2,33 +2,15 @@
 
 from __future__ import annotations
 
-import json
-import sys
 from pathlib import Path
 
+from _critic_test_helpers import load_experiment_module, load_json
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-_EXPERIMENT_ROOT = REPO_ROOT / "experiments" / "multi_slice_3d_critic"
-
-# Flush any stale sys.modules entries for bare experiment-local names.
-# This prevents a previously imported analytical_2d_critic version of
-# extract_descriptors from shadowing this experiment's version, and prevents
-# a stale run_demo from another experiment from being resolved by run_robustness.
-_EXPERIMENT_LOCAL_NAMES = [
-    "run_demo", "run_robustness", "generate_stack", "extract_descriptors",
-]
-for _name in _EXPERIMENT_LOCAL_NAMES:
-    sys.modules.pop(_name, None)
-
-# Ensure this experiment's directory is at sys.path[0] so bare-name imports
-# within the experiment scripts resolve to the correct co-located files.
-_exp_str = str(_EXPERIMENT_ROOT)
-if _exp_str in sys.path:
-    sys.path.remove(_exp_str)
-sys.path.insert(0, _exp_str)
-
-from generate_stack import PerturbationConfig  # noqa: E402 — must follow path fixup
-from run_robustness import RobustnessVariant, run_robustness_pass  # noqa: E402
+_generate_stack = load_experiment_module("multi_slice_3d_critic", "generate_stack")
+_run_robustness = load_experiment_module("multi_slice_3d_critic", "run_robustness")
+PerturbationConfig = _generate_stack.PerturbationConfig
+RobustnessVariant = _run_robustness.RobustnessVariant
+run_robustness_pass = _run_robustness.run_robustness_pass
 
 
 TEST_VARIANTS = [
@@ -81,11 +63,6 @@ TEST_VARIANTS = [
 ]
 
 
-def _load_json(path: Path):
-    with open(path, "r", encoding="utf-8") as handle:
-        return json.load(handle)
-
-
 def test_multi_slice_robustness_pass_is_deterministic_and_stable(tmp_path):
     out_a = tmp_path / "run_a"
     out_b = tmp_path / "run_b"
@@ -94,7 +71,7 @@ def test_multi_slice_robustness_pass_is_deterministic_and_stable(tmp_path):
     summary_b = run_robustness_pass(out_b, variants=TEST_VARIANTS)
 
     assert summary_a == summary_b
-    assert _load_json(out_a / "robustness_summary.json") == _load_json(
+    assert load_json(out_a / "robustness_summary.json") == load_json(
         out_b / "robustness_summary.json"
     )
 

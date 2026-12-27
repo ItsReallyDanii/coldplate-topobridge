@@ -12,14 +12,11 @@ from pathlib import Path
 from typing import Any
 
 
-def get_bridge_git_sha() -> str | None:
-    """Get git SHA of the bridge repo (coldplate-topobridge).
-
-    Returns None if not in a git repo or git unavailable.
-    """
+def _run_bridge_git(*args: str) -> str | None:
+    """Run a git command in the bridge repository and return stripped stdout, or None on failure."""
     try:
         result = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
+            ["git", *args],
             capture_output=True,
             text=True,
             timeout=5,
@@ -32,21 +29,20 @@ def get_bridge_git_sha() -> str | None:
     return None
 
 
+def get_bridge_git_sha() -> str | None:
+    """Get git SHA of the bridge repo (coldplate-topobridge).
+
+    Returns None if not in a git repo or git unavailable.
+    """
+    return _run_bridge_git("rev-parse", "HEAD")
+
+
 def get_bridge_git_status() -> str | None:
     """Return 'clean' or 'dirty' for the bridge repo, or None."""
-    try:
-        result = subprocess.run(
-            ["git", "status", "--porcelain"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            cwd=str(Path(__file__).resolve().parent.parent.parent.parent),
-        )
-        if result.returncode == 0:
-            return "dirty" if result.stdout.strip() else "clean"
-    except Exception:
-        pass
-    return None
+    output = _run_bridge_git("status", "--porcelain")
+    if output is None:
+        return None
+    return "dirty" if output else "clean"
 
 
 def build_run_provenance(
