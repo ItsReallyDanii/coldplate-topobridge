@@ -13,7 +13,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from topobridge.adapters.stage4_velocity_adapter import load_stage4_field_bundle, Stage4SliceConfig
+from topobridge.adapters.stage4_velocity_adapter import load_stage4_field_stack
 from topobridge.encode.field_to_signature import field_to_signatures
 
 # Assume sibling repo is at the same level as this repo
@@ -73,17 +73,23 @@ def extract_metrics(summary):
 def run_sweep(name, vel_path, prov_path, slices):
     results = {}
     print(f"\n  {name}")
-    for sidx in slices:
-        cfg = Stage4SliceConfig(
-            velocity_field_path=str(vel_path),
-            provenance_path=str(prov_path),
-            slice_axis="z",
-            slice_index=sidx,
-            solid_threshold_fraction=SOLID_THRESHOLD,
-            include_axial_as_scalar=True,
-        )
-        bundle = load_stage4_field_bundle(cfg)
-        output = field_to_signatures(bundle)
+    slice_list = list(slices)
+    if not slice_list:
+        return results
+
+    bundles, resolved_indices = load_stage4_field_stack(
+        velocity_field_path=str(vel_path),
+        provenance_path=str(prov_path),
+        slice_axis="z",
+        slice_indices=slice_list,
+        solid_threshold_fraction=SOLID_THRESHOLD,
+        include_axial_as_scalar=True,
+    )
+    bundles_by_slice = dict(zip(resolved_indices, bundles, strict=True))
+
+    for sidx in slice_list:
+        bundle = bundles_by_slice[int(sidx)]
+        output = field_to_signatures(bundle, include_records=False)
         m = extract_metrics(output.summary)
         results[sidx] = m
         print(f"    z={sidx:2d}: n_solid={m['n_solid']:4d}  n_active={m['n_active']:4d}  "
