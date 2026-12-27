@@ -6,6 +6,7 @@ IMPLEMENTED: jsonschema validation for bridge_field_frame and bridge_signature_s
 from functools import lru_cache
 import json
 from pathlib import Path
+from typing import Any
 
 try:
     import jsonschema
