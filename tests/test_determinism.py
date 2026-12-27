@@ -21,7 +21,6 @@ from topobridge.adapters.coldplate_field_loader import (
 )
 from topobridge.encode.field_to_signature import (
     SignatureRecord,
-    _deterministic_record_id,
     field_to_signatures,
 )
 
@@ -224,7 +223,10 @@ class TestDeterminism:
                 i, j = divmod(idx, nx)
                 assert rec.i == i
                 assert rec.j == j
-                assert rec.record_id == _deterministic_record_id(input_sha, i, j)
+                expected_id = hashlib.sha256(
+                    f"{input_sha}:{i}:{j}".encode()
+                ).hexdigest()[:16]
+                assert rec.record_id == expected_id
                 assert type(rec.is_solid) is bool
                 assert type(rec.is_low_signal) is bool
                 assert type(rec.magnitude) is float
