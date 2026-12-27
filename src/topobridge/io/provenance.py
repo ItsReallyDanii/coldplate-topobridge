@@ -5,7 +5,6 @@ Does NOT capture parent repo internals at runtime.
 """
 
 import hashlib
-import json
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path

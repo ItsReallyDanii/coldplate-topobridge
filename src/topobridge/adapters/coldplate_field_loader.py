@@ -8,8 +8,7 @@ All coldplate-engine artifact schemas are reproduced locally via docs/FIELD_CONT
 """
 
 import json
-import subprocess
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Any
 
@@ -233,20 +232,3 @@ def _load_provenance(
         grid_dy=meta.get("grid_dy"),
         field_frozen_at=meta.get("field_frozen_at"),
     )
-
-
-def get_bridge_git_sha() -> str | None:
-    """Get current git SHA of the bridge repo (not parent repos)."""
-    try:
-        result = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            cwd=str(Path(__file__).parent.parent.parent.parent),
-        )
-        if result.returncode == 0:
-            return result.stdout.strip()
-    except Exception:
-        pass
-    return None
