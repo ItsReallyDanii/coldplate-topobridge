@@ -34,6 +34,47 @@ _ISFINITE = math.isfinite
 # Darcy noise, still 8 decades below any meaningful transverse flow).
 _TRANSVERSE_ABSOLUTE_FLOOR = 1e-6  # m/s (or dimensionless — same field units)
 
+# Positive floor for mean resultant length R when computing circular standard
+# deviation sqrt(-2 * ln(R)) so R = 0 stays finite and R > 1 never produces NaN.
+_CIRCULAR_R_EPS = 1e-12
+
+
+def _wrap_angle_diff(dtheta: np.ndarray) -> np.ndarray:
+    """Wrap angular differences into [-pi, pi] across the +-pi branch cut."""
+    return np.arctan2(np.sin(dtheta), np.cos(dtheta))
+
+
+def _wrapped_gradient_2d(
+    theta_field: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute 2D finite differences of an angular field with circular wrapping.
+
+    Matches numpy.gradient (1st-order forward/backward differences at edges,
+    2nd-order central differences in the interior, unit grid spacing) while
+    wrapping every angular difference into [-pi, pi] before dividing by step.
+    """
+    ny, nx = theta_field.shape
+    grad_i = np.full((ny, nx), np.nan, dtype=np.float64)
+    grad_j = np.full((ny, nx), np.nan, dtype=np.float64)
+
+    if ny >= 2:
+        grad_i[0, :] = _wrap_angle_diff(theta_field[1, :] - theta_field[0, :])
+        grad_i[-1, :] = _wrap_angle_diff(theta_field[-1, :] - theta_field[-2, :])
+        if ny >= 3:
+            grad_i[1:-1, :] = (
+                _wrap_angle_diff(theta_field[2:, :] - theta_field[:-2, :]) / 2.0
+            )
+
+    if nx >= 2:
+        grad_j[:, 0] = _wrap_angle_diff(theta_field[:, 1] - theta_field[:, 0])
+        grad_j[:, -1] = _wrap_angle_diff(theta_field[:, -1] - theta_field[:, -2])
+        if nx >= 3:
+            grad_j[:, 1:-1] = (
+                _wrap_angle_diff(theta_field[:, 2:] - theta_field[:, :-2]) / 2.0
+            )
+
+    return grad_i, grad_j
+
 
 @dataclass(slots=True)
 class SignatureRecord:
@@ -301,17 +342,27 @@ def field_to_signatures(
 
     if n_active > 0:
         active_thetas = theta_field[active_mask]
-        theta_mean = float(np.mean(active_thetas))
-        theta_std = float(np.std(active_thetas))
+        cos_mean = float(np.mean(np.cos(active_thetas)))
+        sin_mean = float(np.mean(np.sin(active_thetas)))
+        resultant_length = float(np.hypot(cos_mean, sin_mean))
+        theta_mean = (
+            float(np.arctan2(sin_mean, cos_mean))
+            if resultant_length > _CIRCULAR_R_EPS
+            else 0.0
+        )
+        r_clamped = float(np.clip(resultant_length, _CIRCULAR_R_EPS, 1.0))
+        theta_std = (
+            0.0 if r_clamped >= 1.0 else float(np.sqrt(-2.0 * np.log(r_clamped)))
+        )
         theta_abs_mean = float(np.mean(np.abs(active_thetas)))
 
         active_mags = magnitude_field[active_mask]
         mag_mean = float(np.mean(active_mags))
         mag_std = float(np.std(active_mags))
 
-        # Gradient of theta field (only over active region, central differences)
+        # Circularly wrapped gradient of theta field (only over active region)
         # Signals spatial variability of flow direction. NOT a winding number.
-        grad_i, grad_j = np.gradient(theta_field)
+        grad_i, grad_j = _wrapped_gradient_2d(theta_field)
         # Use non-nan gradients only
         grad_mag = np.sqrt(grad_i**2 + grad_j**2)
         valid_grad = np.isfinite(grad_mag) & active_mask
