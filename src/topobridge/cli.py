@@ -470,6 +470,10 @@ def cmd_benchmark(args) -> int:
     return 0
 
 
+def _reject_non_standard_json_constant(constant: str) -> None:
+    raise ValueError(f"Non-standard JSON constant not allowed in gate artifact: {constant}")
+
+
 def cmd_select(args) -> int:
     """Run primary physical candidate selection with optional gated multi-slice secondary ranking."""
     candidates_path = Path(args.candidates).resolve()
@@ -491,7 +495,10 @@ def cmd_select(args) -> int:
         gate_artifact = None
         if args.gate_artifact:
             with open(Path(args.gate_artifact).resolve(), "r", encoding="utf-8") as f:
-                gate_artifact = json.load(f)
+                gate_artifact = json.load(
+                    f,
+                    parse_constant=_reject_non_standard_json_constant,
+                )
 
         requested_features = (
             [f.strip() for f in args.features.split(",") if f.strip()]

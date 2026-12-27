@@ -464,6 +464,160 @@ class TestLOFOBenchmarkAndPromotionGate:
         assert gv["secondary_ranking_enabled"] is True
         assert gv["promotion_status"] == "PROMOTION_ALLOWED"
 
+    @staticmethod
+    def _valid_gate_verdict() -> Dict[str, Any]:
+        return {
+            "verdict": "PASS",
+            "gate_passed": True,
+            "promotion_status": "PROMOTION_ALLOWED",
+            "secondary_ranking_enabled": True,
+            "solver_fidelity": "navier_stokes_cht",
+            "w_without_minus_with_vs_baseline_3f_k": 1.2,
+            "w_without_minus_with_vs_wetted_area_k": 0.8,
+            "spearman_rho_delta_vs_baseline_3f": 0.15,
+            "worst_family_regression_vs_baseline_3f_k": 0.0,
+            "worst_family_regression_vs_wetted_area_k": 0.0,
+            "tpms_slice_snr": {"theta_std_snr": 2.5, "grad_mean_snr": 2.1},
+        }
+
+    def test_verify_gate_artifact_accepts_valid_allowlisted_verdict(self):
+        ok, reasons = verify_gate_artifact(self._valid_gate_verdict())
+        assert ok is True
+        assert reasons == []
+
+    @pytest.mark.parametrize(
+        "bad_value",
+        [
+            "NaN",
+            float("nan"),
+            "inf",
+            "-inf",
+            float("inf"),
+            float("-inf"),
+            True,
+            False,
+            "not-a-number",
+            {"nested": 1.0},
+            [1.0],
+        ],
+    )
+    @pytest.mark.parametrize(
+        "field_name",
+        [
+            "w_without_minus_with_vs_baseline_3f_k",
+            "w_without_minus_with_vs_wetted_area_k",
+            "spearman_rho_delta_vs_baseline_3f",
+            "worst_family_regression_vs_baseline_3f_k",
+            "worst_family_regression_vs_wetted_area_k",
+        ],
+    )
+    def test_verify_gate_artifact_rejects_non_finite_and_invalid_numeric_fields(
+        self, field_name, bad_value
+    ):
+        artifact = self._valid_gate_verdict()
+        artifact[field_name] = bad_value
+        ok, reasons = verify_gate_artifact(artifact)
+        assert ok is False
+        assert len(reasons) >= 1
+
+    @pytest.mark.parametrize(
+        "bad_snr",
+        [
+            "NaN",
+            float("nan"),
+            "inf",
+            "-inf",
+            float("inf"),
+            float("-inf"),
+            True,
+            False,
+            "high",
+            [2.0],
+        ],
+    )
+    @pytest.mark.parametrize("snr_key", ["theta_std_snr", "grad_mean_snr"])
+    def test_verify_gate_artifact_rejects_non_finite_and_invalid_snr_values(
+        self, snr_key, bad_snr
+    ):
+        artifact = self._valid_gate_verdict()
+        artifact["tpms_slice_snr"][snr_key] = bad_snr
+        ok, reasons = verify_gate_artifact(artifact)
+        assert ok is False
+        assert any("SNR" in r for r in reasons)
+
+    @pytest.mark.parametrize(
+        "bad_snr_container",
+        [None, "high", 2.5, [2.5, 2.5], True],
+    )
+    def test_verify_gate_artifact_rejects_non_dict_tpms_slice_snr(self, bad_snr_container):
+        artifact = self._valid_gate_verdict()
+        artifact["tpms_slice_snr"] = bad_snr_container
+        ok, reasons = verify_gate_artifact(artifact)
+        assert ok is False
+        assert any("SNR" in r for r in reasons)
+
+    @pytest.mark.parametrize("bad_artifact", ["PASS", 123, [1, 2], True])
+    def test_verify_gate_artifact_rejects_non_dict_gate_artifact(self, bad_artifact):
+        ok, reasons = verify_gate_artifact(bad_artifact)
+        assert ok is False
+        assert reasons == ["Invalid gate artifact structure."]
+
+    def test_verify_gate_artifact_rejects_negative_regression_values(self):
+        for field_name in (
+            "worst_family_regression_vs_baseline_3f_k",
+            "worst_family_regression_vs_wetted_area_k",
+        ):
+            artifact = self._valid_gate_verdict()
+            artifact[field_name] = -0.5
+            ok, reasons = verify_gate_artifact(artifact)
+            assert ok is False
+            assert any("regression" in r.lower() for r in reasons)
+
+    def test_verify_gate_artifact_enforces_status_flag_allowlists(self):
+        # Omitted promotion_status
+        no_promo = self._valid_gate_verdict()
+        del no_promo["promotion_status"]
+        ok, reasons = verify_gate_artifact(no_promo)
+        assert ok is False
+        assert any("promotion_status" in r for r in reasons)
+
+        # Unexpected promotion_status
+        bad_promo = self._valid_gate_verdict()
+        bad_promo["promotion_status"] = "UNKNOWN"
+        ok, reasons = verify_gate_artifact(bad_promo)
+        assert ok is False
+        assert any("promotion_status" in r for r in reasons)
+
+        # Omitted secondary_ranking_enabled
+        no_sec = self._valid_gate_verdict()
+        del no_sec["secondary_ranking_enabled"]
+        ok, reasons = verify_gate_artifact(no_sec)
+        assert ok is False
+        assert any("secondary_ranking_enabled" in r for r in reasons)
+
+        # Non-boolean truthy secondary_ranking_enabled
+        truthy_sec = self._valid_gate_verdict()
+        truthy_sec["secondary_ranking_enabled"] = "true"
+        ok, reasons = verify_gate_artifact(truthy_sec)
+        assert ok is False
+        assert any("secondary_ranking_enabled" in r for r in reasons)
+
+    def test_verify_gate_artifact_rejects_all_nan_bypass_payload(self):
+        crafted = {
+            "verdict": "PASS",
+            "gate_passed": True,
+            "solver_fidelity": "navier_stokes_cht",
+            "w_without_minus_with_vs_baseline_3f_k": "NaN",
+            "w_without_minus_with_vs_wetted_area_k": "NaN",
+            "spearman_rho_delta_vs_baseline_3f": "NaN",
+            "worst_family_regression_vs_baseline_3f_k": "NaN",
+            "worst_family_regression_vs_wetted_area_k": "NaN",
+            "tpms_slice_snr": {"theta_std_snr": "NaN", "grad_mean_snr": "NaN"},
+        }
+        ok, reasons = verify_gate_artifact(crafted)
+        assert ok is False
+        assert len(reasons) >= 8
+
 
 class TestCLISubcommands:
     def _run_cli(self, *args: str) -> subprocess.CompletedProcess:
@@ -549,3 +703,71 @@ class TestCLISubcommands:
         )
         assert r_block_single.returncode == 2
         assert "BLOCKED" in r_block_single.stderr
+
+    def test_cli_select_rejects_nan_string_and_bare_json_constants_in_gate_artifact(self, tmp_path):
+        candidates = _make_synthetic_lofo_dataset(tb_helpful=True, high_tpms_snr=True)
+        cand_path = tmp_path / "candidates.json"
+        train_path = tmp_path / "training_candidates.json"
+        cand_path.write_text(json.dumps({"candidates": candidates[:4]}), encoding="utf-8")
+        train_path.write_text(json.dumps({"candidates": candidates[4:]}), encoding="utf-8")
+
+        # 1. Valid JSON containing string "NaN" and omitted allowlist flags must keep secondary disabled
+        gate_nan_str = tmp_path / "gate_nan_str.json"
+        gate_nan_str.write_text(
+            json.dumps(
+                {
+                    "verdict": "PASS",
+                    "gate_passed": True,
+                    "solver_fidelity": "navier_stokes_cht",
+                    "w_without_minus_with_vs_baseline_3f_k": "NaN",
+                    "w_without_minus_with_vs_wetted_area_k": "NaN",
+                    "spearman_rho_delta_vs_baseline_3f": "NaN",
+                    "worst_family_regression_vs_baseline_3f_k": "NaN",
+                    "worst_family_regression_vs_wetted_area_k": "NaN",
+                    "tpms_slice_snr": {"theta_std_snr": "NaN", "grad_mean_snr": "NaN"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        out_path = tmp_path / "selection_nan_str.json"
+        r_str = self._run_cli(
+            "select",
+            str(cand_path),
+            "--training-candidates", str(train_path),
+            "--gate-artifact", str(gate_nan_str),
+            "--enable-secondary-topobridge",
+            "--output", str(out_path),
+        )
+        assert r_str.returncode == 0, r_str.stderr
+        sel = json.loads(out_path.read_text(encoding="utf-8"))
+        assert sel["secondary_topobridge_applied"] is False
+        assert len(sel["secondary_disabled_reasons"]) >= 1
+
+        # 2. Non-standard JSON bare NaN / Infinity / -Infinity constants must be rejected at parse time
+        for constant in ("NaN", "Infinity", "-Infinity"):
+            gate_bare = tmp_path / f"gate_bare_{constant}.json"
+            gate_bare.write_text(
+                '{\n'
+                '  "verdict": "PASS",\n'
+                '  "gate_passed": true,\n'
+                '  "promotion_status": "PROMOTION_ALLOWED",\n'
+                '  "secondary_ranking_enabled": true,\n'
+                '  "solver_fidelity": "navier_stokes_cht",\n'
+                f'  "w_without_minus_with_vs_baseline_3f_k": {constant},\n'
+                '  "w_without_minus_with_vs_wetted_area_k": 0.5,\n'
+                '  "spearman_rho_delta_vs_baseline_3f": 0.1,\n'
+                '  "worst_family_regression_vs_baseline_3f_k": 0.0,\n'
+                '  "worst_family_regression_vs_wetted_area_k": 0.0,\n'
+                '  "tpms_slice_snr": {"theta_std_snr": 2.0, "grad_mean_snr": 2.0}\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            r_bare = self._run_cli(
+                "select",
+                str(cand_path),
+                "--training-candidates", str(train_path),
+                "--gate-artifact", str(gate_bare),
+                "--enable-secondary-topobridge",
+            )
+            assert r_bare.returncode == 1
+            assert "Non-standard JSON constant" in r_bare.stderr
