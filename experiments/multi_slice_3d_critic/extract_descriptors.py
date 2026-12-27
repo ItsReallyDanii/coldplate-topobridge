@@ -20,14 +20,13 @@ if str(EXPERIMENTS_ROOT) not in sys.path:
     sys.path.insert(0, str(EXPERIMENTS_ROOT))
 
 from _common import (
-    _bounded_complexity_index,
     _build_descriptor_summary,
     _build_field_contract,
-    _descriptor_tokens,
     _write_json,
 )
 from topobridge.adapters.coldplate_field_loader import load_field_bundle
 from topobridge.encode.field_to_signature import field_to_signatures
+from topobridge.io.bundle_writer import write_signatures_jsonl
 from topobridge.io.schema_validate import validate_field_frame, validate_signature_record
 
 from generate_stack import EXPERIMENT_LABEL, SliceArtifact, StackArtifact
@@ -121,7 +120,7 @@ def extract_slice(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     sidecar_path = artifact_path.with_suffix(".meta.json")
-    with open(sidecar_path, "r", encoding="utf-8") as handle:
+    with open(sidecar_path, encoding="utf-8") as handle:
         raw_meta = json.load(handle)
 
     case_meta = raw_meta["experimental_case"]
@@ -191,11 +190,13 @@ def extract_slice(
     )
 
     _write_json(output_dir / "field_contract.json", field_contract)
-    with open(output_dir / "signatures.jsonl", "w", encoding="utf-8", newline="\n") as handle:
+
+    def _validated_records():
         for record in encoder_output.records:
-            record_dict = record.to_dict()
-            validate_signature_record(record_dict)
-            handle.write(json.dumps(record_dict, sort_keys=True) + "\n")
+            validate_signature_record(record.to_dict())
+            yield record
+
+    write_signatures_jsonl(output_dir / "signatures.jsonl", _validated_records())
     _write_json(output_dir / "summary.json", summary)
     _write_json(output_dir / "descriptor_summary.json", descriptor_summary)
 
@@ -393,7 +394,7 @@ def main() -> int:
     args = parser.parse_args()
 
     manifest_path = Path(args.manifest).resolve()
-    with open(manifest_path, "r", encoding="utf-8") as handle:
+    with open(manifest_path, encoding="utf-8") as handle:
         manifest = json.load(handle)
 
     seen_slice_ids: set[str] = set()

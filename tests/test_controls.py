@@ -13,54 +13,20 @@ IMPORTANT EPISTEMIC CONSTRAINTS:
   on the two extreme cases.
 """
 
-import json
 import math
-from pathlib import Path
 
 import numpy as np
+from _field_test_helpers import make_uniform_field, write_field_fixture
 
 from topobridge.adapters.coldplate_field_loader import load_field_bundle
 from topobridge.encode.field_to_signature import field_to_signatures
 
-
-def _write_field(tmp_path: Path, name: str, u, v, solid_mask, scalar=None):
-    """Write .npz + .meta.json and return npz path."""
-    ny, nx = u.shape
-    npz_path = tmp_path / f"{name}.npz"
-    if scalar is not None:
-        np.savez(str(npz_path), u=u, v=v, solid_mask=solid_mask, scalar=scalar)
-    else:
-        np.savez(str(npz_path), u=u, v=v, solid_mask=solid_mask)
-
-    meta_path = tmp_path / f"{name}.meta.json"
-    with open(meta_path, "w") as f:
-        json.dump(
-            {
-                "schema_version": "1.0.0",
-                "source_repo": "test_controls",
-                "source_stage": "synthetic",
-                "source_artifact": f"{name}.npz",
-                "source_commit": None,
-                "preprocessing": ["synthetic_generated"],
-                "grid_nx": nx,
-                "grid_ny": ny,
-                "grid_dx": None,
-                "grid_dy": None,
-                "field_frozen_at": "2026-03-10T17:00:00Z",
-            },
-            f,
-        )
-
-    return npz_path
-
-
-def _make_uniform_field(ny=32, nx=32, angle_deg=0.0):
-    """Uniform flow in a fixed direction. theta_bridge = constant everywhere."""
-    angle_rad = math.radians(angle_deg)
-    u = np.full((ny, nx), math.cos(angle_rad), dtype=np.float64)
-    v = np.full((ny, nx), math.sin(angle_rad), dtype=np.float64)
-    solid_mask = np.zeros((ny, nx), dtype=np.uint8)
-    return u, v, solid_mask
+_CONTROL_META = {
+    "source_repo": "test_controls",
+    "source_stage": "synthetic",
+    "preprocessing": ["synthetic_generated"],
+    "field_frozen_at": "2026-03-10T17:00:00Z",
+}
 
 
 def _make_swirl_field(ny=32, nx=32, center=None):
@@ -103,8 +69,10 @@ class TestNegativeControl:
 
     def test_uniform_rightward_flow_has_zero_theta_std(self, tmp_path):
         """Uniform →→→ flow: all active theta = atan2(0, 1) = 0. Std should be ~0."""
-        u, v, solid_mask = _make_uniform_field(angle_deg=0.0)
-        npz_path = _write_field(tmp_path, "uniform_right", u, v, solid_mask)
+        u, v, solid_mask = make_uniform_field(angle_deg=0.0)
+        npz_path = write_field_fixture(
+            tmp_path, u, v, solid_mask, stem="uniform_right", **_CONTROL_META
+        )
         bundle = load_field_bundle(str(npz_path))
         output = field_to_signatures(bundle)
 
@@ -117,8 +85,10 @@ class TestNegativeControl:
 
     def test_uniform_flow_at_45deg_has_zero_theta_std(self, tmp_path):
         """Uniform flow at any fixed angle: theta should be constant."""
-        u, v, solid_mask = _make_uniform_field(angle_deg=45.0)
-        npz_path = _write_field(tmp_path, "uniform_45", u, v, solid_mask)
+        u, v, solid_mask = make_uniform_field(angle_deg=45.0)
+        npz_path = write_field_fixture(
+            tmp_path, u, v, solid_mask, stem="uniform_45", **_CONTROL_META
+        )
         bundle = load_field_bundle(str(npz_path))
         output = field_to_signatures(bundle)
 
@@ -130,8 +100,10 @@ class TestNegativeControl:
     def test_uniform_flow_all_pixels_active(self, tmp_path):
         """Uniform flow: no solid or low-signal pixels (all pixels active)."""
         ny, nx = 16, 16
-        u, v, solid_mask = _make_uniform_field(ny=ny, nx=nx, angle_deg=0.0)
-        npz_path = _write_field(tmp_path, "uniform_fullgrid", u, v, solid_mask)
+        u, v, solid_mask = make_uniform_field(ny=ny, nx=nx, angle_deg=0.0)
+        npz_path = write_field_fixture(
+            tmp_path, u, v, solid_mask, stem="uniform_fullgrid", **_CONTROL_META
+        )
         bundle = load_field_bundle(str(npz_path))
         output = field_to_signatures(bundle)
 
@@ -142,8 +114,10 @@ class TestNegativeControl:
 
     def test_no_signature_records_have_null_theta_for_uniform_full_grid(self, tmp_path):
         """Uniform flow on full grid: every record should have non-null theta."""
-        u, v, solid_mask = _make_uniform_field(angle_deg=30.0)
-        npz_path = _write_field(tmp_path, "uniform_30", u, v, solid_mask)
+        u, v, solid_mask = make_uniform_field(angle_deg=30.0)
+        npz_path = write_field_fixture(
+            tmp_path, u, v, solid_mask, stem="uniform_30", **_CONTROL_META
+        )
         bundle = load_field_bundle(str(npz_path))
         output = field_to_signatures(bundle)
 
@@ -168,7 +142,9 @@ class TestPositiveControl:
     def test_swirl_field_has_high_theta_std(self, tmp_path):
         """Circular flow: theta rotates 2π around center → high theta_std."""
         u, v, solid_mask = _make_swirl_field(ny=32, nx=32)
-        npz_path = _write_field(tmp_path, "swirl", u, v, solid_mask)
+        npz_path = write_field_fixture(
+            tmp_path, u, v, solid_mask, stem="swirl", **_CONTROL_META
+        )
         bundle = load_field_bundle(str(npz_path))
         output = field_to_signatures(bundle)
 
@@ -182,10 +158,14 @@ class TestPositiveControl:
     def test_swirl_has_more_theta_variance_than_uniform(self, tmp_path):
         """Swirl should have strictly higher theta variance than uniform flow."""
         u_swirl, v_swirl, mask_swirl = _make_swirl_field(ny=32, nx=32)
-        u_uni, v_uni, mask_uni = _make_uniform_field(ny=32, nx=32, angle_deg=0.0)
+        u_uni, v_uni, mask_uni = make_uniform_field(ny=32, nx=32, angle_deg=0.0)
 
-        npz_sw = _write_field(tmp_path, "swirl32", u_swirl, v_swirl, mask_swirl)
-        npz_un = _write_field(tmp_path, "uniform32", u_uni, v_uni, mask_uni)
+        npz_sw = write_field_fixture(
+            tmp_path, u_swirl, v_swirl, mask_swirl, stem="swirl32", **_CONTROL_META
+        )
+        npz_un = write_field_fixture(
+            tmp_path, u_uni, v_uni, mask_uni, stem="uniform32", **_CONTROL_META
+        )
 
         bundle_sw = load_field_bundle(str(npz_sw))
         bundle_un = load_field_bundle(str(npz_un))
@@ -203,10 +183,14 @@ class TestPositiveControl:
     def test_swirl_gradient_mean_exceeds_uniform(self, tmp_path):
         """Swirl should have higher mean spatial gradient of theta than uniform flow."""
         u_swirl, v_swirl, mask_swirl = _make_swirl_field(ny=32, nx=32)
-        u_uni, v_uni, mask_uni = _make_uniform_field(ny=32, nx=32, angle_deg=0.0)
+        u_uni, v_uni, mask_uni = make_uniform_field(ny=32, nx=32, angle_deg=0.0)
 
-        npz_sw = _write_field(tmp_path, "swirlg", u_swirl, v_swirl, mask_swirl)
-        npz_un = _write_field(tmp_path, "uniformg", u_uni, v_uni, mask_uni)
+        npz_sw = write_field_fixture(
+            tmp_path, u_swirl, v_swirl, mask_swirl, stem="swirlg", **_CONTROL_META
+        )
+        npz_un = write_field_fixture(
+            tmp_path, u_uni, v_uni, mask_uni, stem="uniformg", **_CONTROL_META
+        )
 
         bundle_sw = load_field_bundle(str(npz_sw))
         bundle_un = load_field_bundle(str(npz_un))
@@ -225,7 +209,9 @@ class TestPositiveControl:
     def test_swirl_records_have_nontrivial_theta_spread(self, tmp_path):
         """Active pixels in swirl should span a wide range of theta values."""
         u, v, solid_mask = _make_swirl_field(ny=32, nx=32)
-        npz_path = _write_field(tmp_path, "swirl_spread", u, v, solid_mask)
+        npz_path = write_field_fixture(
+            tmp_path, u, v, solid_mask, stem="swirl_spread", **_CONTROL_META
+        )
         bundle = load_field_bundle(str(npz_path))
         output = field_to_signatures(bundle)
 
@@ -248,7 +234,9 @@ class TestMixedControl:
         """Solid region pixels must not be counted as active."""
         ny, nx = 16, 16
         u, v, solid_mask = _make_partial_solid_field(ny, nx)
-        npz_path = _write_field(tmp_path, "partial_solid", u, v, solid_mask)
+        npz_path = write_field_fixture(
+            tmp_path, u, v, solid_mask, stem="partial_solid", **_CONTROL_META
+        )
         bundle = load_field_bundle(str(npz_path))
         output = field_to_signatures(bundle)
 
@@ -264,7 +252,9 @@ class TestMixedControl:
         """Every record flagged is_solid=True must have theta_bridge=None."""
         ny, nx = 16, 16
         u, v, solid_mask = _make_partial_solid_field(ny, nx)
-        npz_path = _write_field(tmp_path, "ps_nulltheta", u, v, solid_mask)
+        npz_path = write_field_fixture(
+            tmp_path, u, v, solid_mask, stem="ps_nulltheta", **_CONTROL_META
+        )
         bundle = load_field_bundle(str(npz_path))
         output = field_to_signatures(bundle)
 

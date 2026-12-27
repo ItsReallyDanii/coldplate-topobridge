@@ -57,7 +57,7 @@ def _load_candidate_series(artifacts_root: Path, run_prefix: str, metric_paths: 
         if not summary_path.exists():
             continue
 
-        with open(summary_path, "r", encoding="utf-8") as f:
+        with open(summary_path, encoding="utf-8") as f:
             summary = json.load(f)
 
         out[z] = {name: _extract_value(summary, path) for name, path in metric_paths.items()}
