@@ -5,7 +5,6 @@ IMPLEMENTED: jsonschema validation for bridge_field_frame and bridge_signature_s
 
 import json
 from pathlib import Path
-from typing import Union
 
 try:
     import jsonschema
@@ -68,7 +67,7 @@ def validate_signature_record(record: dict) -> None:
     jsonschema.validate(instance=record, schema=schema)
 
 
-def validate_manifest(manifest_path: Union[str, Path]) -> dict:
+def validate_manifest(manifest_path: str | Path) -> dict:
     """Load and basic-validate a manifest.json artifact bundle.
 
     Does not validate against a schema (manifest is free-form),
@@ -105,7 +104,7 @@ def validate_manifest(manifest_path: Union[str, Path]) -> dict:
     return manifest
 
 
-def validate_bundle_dir(output_dir: Union[str, Path]) -> dict:
+def validate_bundle_dir(output_dir: str | Path) -> dict:
     """Validate a complete bridge output artifact bundle directory.
 
     Checks:

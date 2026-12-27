@@ -5,8 +5,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Dict, Iterable, List
 
 import numpy as np
 
@@ -28,7 +28,7 @@ def extract_case(
     artifact_path: Path,
     output_dir: Path,
     low_signal_threshold: float = DEFAULT_LOW_SIGNAL_THRESHOLD,
-) -> Dict[str, object]:
+) -> dict[str, object]:
     """Encode one generated field and emit sandbox descriptor files."""
     artifact_path = Path(artifact_path).resolve()
     output_dir = Path(output_dir).resolve()
@@ -94,7 +94,7 @@ def extract_case(
     }
 
 
-def _build_field_contract(artifact_path, bundle, encoder_output, raw_meta: Dict[str, object]) -> Dict[str, object]:
+def _build_field_contract(artifact_path, bundle, encoder_output, raw_meta: dict[str, object]) -> dict[str, object]:
     mag = encoder_output.magnitude_field
     fluid_mask = ~bundle.solid_mask.astype(bool)
     if fluid_mask.any():
@@ -124,7 +124,7 @@ def _build_field_contract(artifact_path, bundle, encoder_output, raw_meta: Dict[
     }
 
 
-def _build_descriptor_summary(bundle, encoder_output, case_meta: Dict[str, object]) -> Dict[str, object]:
+def _build_descriptor_summary(bundle, encoder_output, case_meta: dict[str, object]) -> dict[str, object]:
     active_mask = (~bundle.solid_mask.astype(bool)) & (~encoder_output.low_signal_mask)
     magnitude = encoder_output.magnitude_field
     theta = encoder_output.theta_field
@@ -230,13 +230,13 @@ def _bounded_complexity_index(
 
 
 def _descriptor_tokens(
-    case_meta: Dict[str, object],
+    case_meta: dict[str, object],
     complexity_index: float,
     deflection_fraction: float,
     acceleration_ratio: float,
     theta_std: float,
     solid_fraction: float,
-) -> List[str]:
+) -> list[str]:
     tokens = [
         "EXPERIMENTAL_SANDBOX",
         f"GEOMETRY_{str(case_meta['geometry_case']).upper()}",
@@ -281,13 +281,13 @@ def _descriptor_tokens(
     return tokens
 
 
-def _write_json(path: Path, payload: Dict[str, object]) -> None:
+def _write_json(path: Path, payload: dict[str, object]) -> None:
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         json.dump(payload, handle, indent=2, sort_keys=True)
         handle.write("\n")
 
 
-def _format_cli_rows(result: Dict[str, object]) -> Iterable[str]:
+def _format_cli_rows(result: dict[str, object]) -> Iterable[str]:
     descriptor_stats = result["descriptor_summary"]["descriptor_stats"]
     yield (
         f"{result['case_id']}: {result['provenance_class']} | "
