@@ -18,7 +18,6 @@ import math
 from pathlib import Path
 
 import numpy as np
-import pytest
 
 from topobridge.adapters.coldplate_field_loader import load_field_bundle
 from topobridge.encode.field_to_signature import field_to_signatures

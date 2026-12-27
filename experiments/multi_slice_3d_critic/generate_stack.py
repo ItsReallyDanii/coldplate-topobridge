@@ -633,7 +633,7 @@ def _apply_bounded_perturbation(
         return u.copy(), v.copy()
 
     base_mag = np.sqrt(u**2 + v**2)
-    speed_scale = float(base_mag[fluid_mask].max()) if fluid_mask.any() else 0.0
+    speed_scale = float(base_mag[fluid_mask].max())
     if speed_scale == 0.0:
         return u.copy(), v.copy()
 

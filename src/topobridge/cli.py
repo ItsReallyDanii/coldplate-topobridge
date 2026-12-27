@@ -18,8 +18,6 @@ import json
 import sys
 from pathlib import Path
 
-import numpy as np
-
 from topobridge.adapters.coldplate_field_loader import load_field_bundle
 from topobridge.adapters.stage4_velocity_adapter import (
     load_stage4_field_bundle,
@@ -666,9 +664,6 @@ def main():
         sys.exit(cmd_benchmark(args))
     elif args.command == "select":
         sys.exit(cmd_select(args))
-    else:
-        parser.print_help()
-        sys.exit(1)
 
 
 if __name__ == "__main__":

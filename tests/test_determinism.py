@@ -10,10 +10,8 @@ import hashlib
 import json
 import tempfile
 from pathlib import Path
-from typing import List
 
 import numpy as np
-import pytest
 
 from topobridge.adapters.coldplate_field_loader import load_field_bundle
 from topobridge.encode.field_to_signature import field_to_signatures
@@ -118,7 +116,7 @@ class TestDeterminism:
         )
         assert run1["low_signal_threshold"] == run2["low_signal_threshold"]
 
-    def test_different_inputs_produce_different_hashes(self, tmp_path):
+    def test_different_inputs_produce_different_hashes(self):
         """Different input fields produce different output hashes — sanity check."""
         with tempfile.TemporaryDirectory() as tmp1:
             with tempfile.TemporaryDirectory() as tmp2:
@@ -133,7 +131,6 @@ class TestDeterminism:
 
     def test_record_id_is_deterministic_formula(self, tmp_path):
         """Record IDs follow the documented formula: sha256(input_sha256:i:j)[:16]."""
-        import hashlib
         npz_path = _write_test_field(tmp_path)
         bundle = load_field_bundle(str(npz_path))
         output = field_to_signatures(bundle)
@@ -154,7 +151,7 @@ class TestDeterminism:
         npz_path = _write_test_field(tmp_path)
         bundle = load_field_bundle(str(npz_path))
         output = field_to_signatures(bundle)
-        ny, nx = bundle.shape
+        _, nx = bundle.shape
 
         for idx, rec in enumerate(output.records):
             expected_i = idx // nx

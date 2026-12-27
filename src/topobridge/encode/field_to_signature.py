@@ -11,7 +11,6 @@ See GUARDRAILS.md and docs/UNCERTAINTIES.md for what is and is not claimed.
 import hashlib
 import json
 from dataclasses import dataclass, asdict
-from pathlib import Path
 from typing import Optional, List, Dict, Any
 
 import numpy as np
@@ -155,7 +154,6 @@ def field_to_signatures(
 
     # Step 5: Summary statistics
     # Only computed over active (non-solid, non-low-signal) pixels
-    active_indices = np.argwhere(active_mask)
     n_active = int(active_mask.sum())
     n_solid = int(solid_mask.sum())
     n_low_signal = int(low_signal_mask.sum())

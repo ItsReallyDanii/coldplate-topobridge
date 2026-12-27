@@ -5,7 +5,7 @@ IMPLEMENTED: jsonschema validation for bridge_field_frame and bridge_signature_s
 
 import json
 from pathlib import Path
-from typing import Union, Any
+from typing import Union
 
 try:
     import jsonschema

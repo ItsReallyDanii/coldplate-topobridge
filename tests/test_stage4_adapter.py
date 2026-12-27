@@ -18,7 +18,6 @@ These tests gate VALIDATED tier for the Stage4 adapter path per CLAIM_TIERS.md.
 
 import hashlib
 import json
-import tempfile
 from pathlib import Path
 
 import numpy as np
