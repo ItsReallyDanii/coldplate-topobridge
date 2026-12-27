@@ -358,8 +358,8 @@ class TestFieldFrameSchemaValidation:
     ):
         """Canonical valid records bypass validator.validate in both paths."""
         ny, nx = 4, 4
-        u, v, solid_mask = _make_uniform_field(ny, nx)
-        npz_path, _ = _write_npz_and_meta(tmp_path, u, v, solid_mask)
+        u, v, solid_mask = make_uniform_field(ny=ny, nx=nx)
+        npz_path = write_field_fixture(tmp_path, u, v, solid_mask, **_CONTRACT_META)
         bundle = load_field_bundle(str(npz_path))
         output = field_to_signatures(bundle)
         out_dir = tmp_path / "bundle_out"
