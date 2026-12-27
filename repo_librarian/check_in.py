@@ -17,13 +17,13 @@ from pathlib import Path
 
 
 def _load_json(path: Path) -> dict:
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         return json.load(f)
 
 
 def _load_jsonl(path: Path) -> list[dict]:
     entries: list[dict] = []
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         for idx, line in enumerate(f, start=1):
             line = line.strip()
             if not line:

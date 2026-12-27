@@ -10,6 +10,7 @@ import pytest
     [
         "topobridge.cli",
         "topobridge.adapters.stage4_velocity_adapter",
+        "topobridge.io.bundle_writer",
         "topobridge.io.schema_validate",
     ],
 )

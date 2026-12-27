@@ -153,12 +153,10 @@ def _render_cli_summary(critic_summary: dict[str, object]) -> list[str]:
     rows = [EXPERIMENT_LABEL]
     for item in critic_summary["case_summaries"]:
         rows.append(
-            (
-                f"{item['case_id']}: {item['provenance_class']} | "
-                f"stack_complexity={item['stack_complexity_index']:.6f} | "
-                f"slice_mean={item['slice_complexity_mean']:.6f} | "
-                f"slice_span={item['slice_complexity_span']:.6f}"
-            )
+            f"{item['case_id']}: {item['provenance_class']} | "
+            f"stack_complexity={item['stack_complexity_index']:.6f} | "
+            f"slice_mean={item['slice_complexity_mean']:.6f} | "
+            f"slice_span={item['slice_complexity_span']:.6f}"
         )
     rows.append(
         "ordering_low_to_high="
