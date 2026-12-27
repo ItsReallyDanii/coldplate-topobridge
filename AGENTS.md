@@ -24,7 +24,7 @@ Install the local pre-commit hooks:
 pre-commit install
 ```
 
-Run the following verification commands from the repository root before committing or pushing changes. The test, catalog, and ruleset checks match `.github/workflows/ci.yml` on pull requests and pushes to `main` (Python 3.11+):
+Run the following verification commands from the repository root before committing or pushing changes. The Ruff lint, Ruff format, test, and catalog checks match `.github/workflows/ci.yml` on pull requests and pushes to `main` (Python 3.11+):
 
 ```bash
 # Lint src/ and tests/
@@ -50,7 +50,7 @@ All commands must exit with status `0`. Do not skip or weaken existing tests in 
 
 ## Merge Gate and Branch Ruleset
 
-- Merges to `main` are gated by the strict GitHub branch ruleset defined in `.github/rulesets/main.json`: pull requests are required, force pushes and branch deletion are blocked, and the required CI status check `Test and Validate Catalog` must report `success` before merging.
+- Merges to `main` are gated by the strict GitHub branch ruleset defined in `.github/rulesets/main.json`: pull requests are required, force pushes and branch deletion are blocked, and the required CI status check `Test and Validate Catalog` (which runs Ruff lint and format checks, the test suite with coverage, and catalog validation) must report `success` before merging.
 - Strict up-to-date branch enforcement (`strict_required_status_checks_policy: true`) is enabled: if `main` advances while a pull request is open, update the PR branch against `main` and wait for `Test and Validate Catalog` to pass on the updated head before merging (or enable GitHub auto-merge so GitHub lands the PR automatically once checks pass).
 - Repository admins can apply the declarative ruleset, enable GitHub auto-merge, and audit live `rules/branches/main` drift (including `allow_auto_merge`) using an admin-scoped `gh` CLI session (bare `--check` requires an admin-scoped token because GitHub omits `allow_auto_merge` from `GET /repos/{owner}/{repo}` for read-only tokens):
 
