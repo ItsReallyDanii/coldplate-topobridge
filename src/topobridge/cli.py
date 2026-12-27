@@ -16,7 +16,6 @@ NOT_PROVEN: any physical interpretation of outputs.
 """
 
 import argparse
-import hashlib
 import json
 import sys
 from pathlib import Path
@@ -31,6 +30,7 @@ from topobridge.encode.field_to_signature import encode_field_stack, field_to_si
 from topobridge.io.bundle_writer import write_artifact_bundle
 from topobridge.io.provenance import (
     build_run_provenance,
+    compute_bridge_run_sha256,
     compute_file_sha256,
 )
 from topobridge.io.schema_validate import validate_bundle_dir
@@ -40,6 +40,44 @@ from topobridge.ranking import (
     run_lofo_benchmark,
     select_candidates,
 )
+
+
+def _encode_and_write_bundle(
+    bundle,
+    output_dir: Path,
+    input_file: Path,
+    low_signal_threshold: float,
+    log_prefix: str,
+) -> int:
+    """Encode a loaded field bundle, write the artifact bundle, and log summary."""
+    try:
+        encoder_output = field_to_signatures(
+            bundle, low_signal_threshold_fraction=low_signal_threshold
+        )
+    except (ValueError, TypeError, RuntimeError) as e:
+        print(f"ESCALATE: Encoding failed: {e}", file=sys.stderr)
+        return 1
+
+    summary = encoder_output.summary
+    print(
+        f"{log_prefix} Encoded: "
+        f"n_active={summary['n_active_pixels']}, "
+        f"n_solid={summary['n_solid_pixels']}, "
+        f"n_low_signal={summary['n_low_signal_pixels']}, "
+        f"theta_std={summary['theta_stats']['std_rad']:.4f}"
+    )
+
+    manifest = write_artifact_bundle(
+        output_dir=output_dir,
+        bundle=bundle,
+        encoder_output=encoder_output,
+        input_file=input_file,
+    )
+
+    print(f"{log_prefix} Artifact bundle written to: {output_dir}")
+    print(f"{log_prefix} Run SHA256: {manifest['bridge_run_sha256'][:12]}...")
+    print(f"{log_prefix} Files: {list(manifest['files'].keys())}")
+    return 0
 
 
 def cmd_run(args) -> int:
@@ -70,36 +108,14 @@ def cmd_run(args) -> int:
         f"sha256={bundle.input_sha256[:12]}..."
     )
 
-    # Step 2: Encode to signature stream
-    try:
-        encoder_output = field_to_signatures(
-            bundle, low_signal_threshold_fraction=threshold
-        )
-    except (ValueError, TypeError, RuntimeError) as e:
-        print(f"ESCALATE: Encoding failed: {e}", file=sys.stderr)
-        return 1
-
-    summary = encoder_output.summary
-    print(
-        f"[bridge:run] Encoded: "
-        f"n_active={summary['n_active_pixels']}, "
-        f"n_solid={summary['n_solid_pixels']}, "
-        f"n_low_signal={summary['n_low_signal_pixels']}, "
-        f"theta_std={summary['theta_stats']['std_rad']:.4f}"
-    )
-
-    # Step 3: Write outputs
-    manifest = write_artifact_bundle(
-        output_dir=output_dir,
+    # Step 2-3: Encode and write outputs
+    return _encode_and_write_bundle(
         bundle=bundle,
-        encoder_output=encoder_output,
+        output_dir=output_dir,
         input_file=artifact_path,
+        low_signal_threshold=threshold,
+        log_prefix="[bridge:run]",
     )
-
-    print(f"[bridge:run] Artifact bundle written to: {output_dir}")
-    print(f"[bridge:run] Run SHA256: {manifest['bridge_run_sha256'][:12]}...")
-    print(f"[bridge:run] Files: {list(manifest['files'].keys())}")
-    return 0
 
 
 def cmd_validate(args) -> int:
@@ -175,36 +191,14 @@ def cmd_stage4(args) -> int:
         f"solid_fraction={bundle.solid_mask.mean():.3f}"
     )
 
-    # Step 2: Encode
-    try:
-        encoder_output = field_to_signatures(
-            bundle, low_signal_threshold_fraction=args.low_signal_threshold
-        )
-    except (ValueError, TypeError, RuntimeError) as e:
-        print(f"ESCALATE: Encoding failed: {e}", file=sys.stderr)
-        return 1
-
-    summary = encoder_output.summary
-    print(
-        f"[bridge:stage4] Encoded: "
-        f"n_active={summary['n_active_pixels']}, "
-        f"n_solid={summary['n_solid_pixels']}, "
-        f"n_low_signal={summary['n_low_signal_pixels']}, "
-        f"theta_std={summary['theta_stats']['std_rad']:.4f}"
-    )
-
-    # Step 3: Write outputs
-    manifest = write_artifact_bundle(
-        output_dir=output_dir,
+    # Step 2-3: Encode and write outputs
+    return _encode_and_write_bundle(
         bundle=bundle,
-        encoder_output=encoder_output,
+        output_dir=output_dir,
         input_file=vel_path,
+        low_signal_threshold=args.low_signal_threshold,
+        log_prefix="[bridge:stage4]",
     )
-
-    print(f"[bridge:stage4] Artifact bundle written to: {output_dir}")
-    print(f"[bridge:stage4] Run SHA256: {manifest['bridge_run_sha256'][:12]}...")
-    print(f"[bridge:stage4] Files: {list(manifest['files'].keys())}")
-    return 0
 
 
 def _parse_slice_indices_arg(raw: str | None):
@@ -301,14 +295,11 @@ def cmd_stack(args) -> int:
         "stack_summary.json": compute_file_sha256(stack_summary_path),
         "slice_summaries.json": compute_file_sha256(slice_summaries_path),
     }
-    h = hashlib.sha256()
-    for fname in sorted(file_hashes.keys()):
-        h.update(f"{fname}:{file_hashes[fname]}".encode())
 
     manifest = {
         "schema_version": "1.0.0",
         "bridge_schema_id": "bridge_stack_manifest",
-        "bridge_run_sha256": h.hexdigest(),
+        "bridge_run_sha256": compute_bridge_run_sha256(file_hashes),
         "stack_sha256": stack_output.stack_sha256,
         "input_sha256": first_bundle.input_sha256,
         "bridge_git_sha": run_prov.get("bridge_git_sha"),

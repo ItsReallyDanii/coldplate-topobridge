@@ -3,7 +3,6 @@
 IMPLEMENTED: jsonschema validation for bridge_field_frame and bridge_signature_stream.
 """
 
-import hashlib
 import hmac
 import json
 import math
@@ -11,7 +10,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from topobridge.io.provenance import compute_file_sha256
+from topobridge.io.provenance import compute_bridge_run_sha256, compute_file_sha256
 
 try:
     import jsonschema
@@ -384,10 +383,7 @@ def _verify_manifest_integrity(manifest: dict, bundle_dir: Path) -> list[str]:
             f"Invalid bridge_run_sha256 type: {type(expected_run_sha).__name__}"
         )
     elif all_files_hashed:
-        h = hashlib.sha256()
-        for fname in sorted(actual_file_hashes.keys()):
-            h.update(f"{fname}:{actual_file_hashes[fname]}".encode())
-        actual_run_sha = h.hexdigest()
+        actual_run_sha = compute_bridge_run_sha256(actual_file_hashes)
         if not hmac.compare_digest(actual_run_sha, expected_run_sha):
             errors.append(
                 f"bridge_run_sha256 mismatch: "
