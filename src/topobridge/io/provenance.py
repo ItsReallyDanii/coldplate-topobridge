@@ -9,10 +9,10 @@ import json
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Any
 
 
-def get_bridge_git_sha() -> Optional[str]:
+def get_bridge_git_sha() -> str | None:
     """Get git SHA of the bridge repo (coldplate-topobridge).
 
     Returns None if not in a git repo or git unavailable.
@@ -32,7 +32,7 @@ def get_bridge_git_sha() -> Optional[str]:
     return None
 
 
-def get_bridge_git_status() -> Optional[str]:
+def get_bridge_git_status() -> str | None:
     """Return 'clean' or 'dirty' for the bridge repo, or None."""
     try:
         result = subprocess.run(
@@ -54,11 +54,11 @@ def build_run_provenance(
     source_repo: str,
     source_stage: str,
     source_artifact: str,
-    source_commit: Optional[str],
+    source_commit: str | None,
     preprocessing: list,
     grid_shape: tuple,
     low_signal_threshold: float,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Build a provenance record for a bridge run.
 
     Args:
@@ -110,8 +110,8 @@ def compute_file_sha256(path: Path) -> str:
 def build_manifest(
     output_dir: Path,
     input_sha256: str,
-    run_provenance: Dict[str, Any],
-) -> Dict[str, Any]:
+    run_provenance: dict[str, Any],
+) -> dict[str, Any]:
     """Build manifest.json by hashing all output files.
 
     Args:
@@ -129,7 +129,7 @@ def build_manifest(
         "summary.json",
     ]
 
-    file_hashes: Dict[str, str] = {}
+    file_hashes: dict[str, str] = {}
     for fname in expected_files:
         fpath = output_dir / fname
         if fpath.exists():

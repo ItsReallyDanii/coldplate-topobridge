@@ -17,7 +17,6 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import mean, pstdev
-from typing import Dict, List, Tuple
 
 
 DEFAULT_METRICS = {
@@ -34,7 +33,7 @@ class GateThresholds:
     weak_flip_max: int = 1
 
 
-def _extract_value(d: Dict, dotted_path: str) -> float:
+def _extract_value(d: dict, dotted_path: str) -> float:
     cur = d
     for part in dotted_path.split("."):
         if part not in cur:
@@ -43,9 +42,9 @@ def _extract_value(d: Dict, dotted_path: str) -> float:
     return float(cur)
 
 
-def _load_candidate_series(artifacts_root: Path, run_prefix: str, metric_paths: Dict[str, str]) -> Dict[int, Dict[str, float]]:
+def _load_candidate_series(artifacts_root: Path, run_prefix: str, metric_paths: dict[str, str]) -> dict[int, dict[str, float]]:
     pat = re.compile(r"_z(\d+)$")
-    out: Dict[int, Dict[str, float]] = {}
+    out: dict[int, dict[str, float]] = {}
 
     for run_dir in artifacts_root.glob(f"{run_prefix}_z*"):
         if not run_dir.is_dir():
@@ -74,7 +73,7 @@ def _sign(x: float, eps: float) -> int:
     return 0
 
 
-def _flip_count(signs: List[int]) -> int:
+def _flip_count(signs: list[int]) -> int:
     cleaned = [s for s in signs if s != 0]
     if len(cleaned) < 2:
         return 0
@@ -85,7 +84,7 @@ def _flip_count(signs: List[int]) -> int:
     return flips
 
 
-def _gate_result(flip_count: int, snr: float, thr: GateThresholds) -> Tuple[str, str]:
+def _gate_result(flip_count: int, snr: float, thr: GateThresholds) -> tuple[str, str]:
     pass_rule = f"PASS if FlipCount == 0 and SNR > {thr.pass_snr}"
     weak_rule = f"WEAK_PASS if FlipCount <= {thr.weak_flip_max} and SNR > {thr.weak_snr}"
 
@@ -100,10 +99,10 @@ def build_report(
     artifacts_root: Path,
     candidate_a_prefix: str,
     candidate_b_prefix: str,
-    metric_paths: Dict[str, str],
+    metric_paths: dict[str, str],
     epsilon: float,
     thr: GateThresholds,
-) -> Dict:
+) -> dict:
     a_series = _load_candidate_series(artifacts_root, candidate_a_prefix, metric_paths)
     b_series = _load_candidate_series(artifacts_root, candidate_b_prefix, metric_paths)
 

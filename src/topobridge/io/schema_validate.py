@@ -3,11 +3,12 @@
 IMPLEMENTED: jsonschema validation for bridge_field_frame and bridge_signature_stream.
 """
 
+from functools import lru_cache
 import hashlib
 import hmac
 import json
 from pathlib import Path
-from typing import Union, Any
+from typing import Any
 
 from topobridge.io.provenance import compute_file_sha256
 
@@ -19,7 +20,7 @@ except ImportError:
 
 
 # Schema file locations relative to this module
-_SCHEMA_DIR = Path(__file__).parent.parent.parent.parent / "schemas"
+_SCHEMA_DIR = (Path(__file__).parent.parent.parent.parent / "schemas").resolve()
 
 # Artifacts that must be present and hash-verified in manifest["files"]
 _REQUIRED_MANIFEST_FILES = (
@@ -41,6 +42,22 @@ def _load_schema(schema_name: str) -> dict:
         return json.load(f)
 
 
+@lru_cache(maxsize=None)
+def _build_validator(schema_path: Path) -> Any:
+    """Load, meta-validate, and compile a JSON schema validator once per schema path."""
+    schema_name = schema_path.name.removesuffix(".schema.json")
+    schema = _load_schema(schema_name)
+    validator_cls = jsonschema.validators.validator_for(schema)
+    validator_cls.check_schema(schema)
+    return validator_cls(schema)
+
+
+def _get_validator(schema_name: str) -> Any:
+    """Return a cached compiled validator for the named bridge schema."""
+    schema_path = _SCHEMA_DIR / f"{schema_name}.schema.json"
+    return _build_validator(schema_path)
+
+
 def validate_field_frame(record: dict) -> None:
     """Validate a field_contract.json record against bridge_field_frame.schema.json.
 
@@ -57,8 +74,8 @@ def validate_field_frame(record: dict) -> None:
             "jsonschema is required for schema validation. "
             "Install with: pip install jsonschema"
         )
-    schema = _load_schema("bridge_field_frame")
-    jsonschema.validate(instance=record, schema=schema)
+    validator = _get_validator("bridge_field_frame")
+    validator.validate(record)
 
 
 def validate_signature_record(record: dict) -> None:
@@ -75,8 +92,8 @@ def validate_signature_record(record: dict) -> None:
             "jsonschema is required for schema validation. "
             "Install with: pip install jsonschema"
         )
-    schema = _load_schema("bridge_signature_stream")
-    jsonschema.validate(instance=record, schema=schema)
+    validator = _get_validator("bridge_signature_stream")
+    validator.validate(record)
 
 
 def _is_safe_bundle_filename(fname: Any, bundle_dir: Path) -> bool:
@@ -163,7 +180,7 @@ def _verify_manifest_integrity(manifest: dict, bundle_dir: Path) -> list[str]:
     return errors
 
 
-def validate_manifest(manifest_path: Union[str, Path]) -> dict:
+def validate_manifest(manifest_path: str | Path) -> dict:
     """Load and validate a manifest.json artifact bundle including SHA-256 digests.
 
     Checks required top-level keys, validates manifest['files'] entries and
@@ -210,7 +227,7 @@ def validate_manifest(manifest_path: Union[str, Path]) -> dict:
     return manifest
 
 
-def validate_bundle_dir(output_dir: Union[str, Path]) -> dict:
+def validate_bundle_dir(output_dir: str | Path) -> dict:
     """Validate a complete bridge output artifact bundle directory.
 
     Checks:
@@ -270,8 +287,7 @@ def validate_bundle_dir(output_dir: Union[str, Path]) -> dict:
                 "jsonschema is required for schema validation. "
                 "Install with: pip install jsonschema"
             )
-        sig_schema = _load_schema("bridge_signature_stream")
-        sig_validator = jsonschema.Draft7Validator(sig_schema)
+        sig_validator = _get_validator("bridge_signature_stream")
         with open(output_dir / "signatures.jsonl", "r", encoding="utf-8") as f:
             for line_no, line in enumerate(f, start=1):
                 stripped = line.strip()
