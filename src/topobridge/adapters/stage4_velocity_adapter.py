@@ -79,23 +79,43 @@ _AXIS_INDEX: dict[str, int] = {"x": 0, "y": 1, "z": 2}
 
 
 def _extract_2d_slices(
-    arr_3d: np.ndarray, axis: str, slice_indices: list[int]
+    arr_3d: np.ndarray,
+    axis: str,
+    slice_indices: list[int],
+    dtype: Any = np.float64,
 ) -> list[np.ndarray]:
-    """Extract requested 2D planes, transpose to (ny, nx), and copy to float64."""
+    """Extract requested 2D planes, transpose to (ny, nx), and copy."""
     slices: list[np.ndarray] = []
     if axis == "z":
         for sidx in slice_indices:
             plane = arr_3d[:, :, sidx].T
-            slices.append(np.array(plane, dtype=np.float64, copy=True, order="C"))
+            slices.append(np.array(plane, dtype=dtype, copy=True, order="C"))
     elif axis == "y":
         for sidx in slice_indices:
             plane = arr_3d[:, sidx, :].T
-            slices.append(np.array(plane, dtype=np.float64, copy=True, order="C"))
+            slices.append(np.array(plane, dtype=dtype, copy=True, order="C"))
     else:  # axis == "x"
         for sidx in slice_indices:
             plane = arr_3d[sidx, :, :].T
-            slices.append(np.array(plane, dtype=np.float64, copy=True, order="C"))
+            slices.append(np.array(plane, dtype=dtype, copy=True, order="C"))
     return slices
+
+
+def _validate_and_cast_solid_mask_slice(raw_mask: np.ndarray) -> np.ndarray:
+    """Validate a 2D solid_mask slice contains only 0/1 values and cast to uint8."""
+    if not (
+        np.issubdtype(raw_mask.dtype, np.bool_)
+        or np.issubdtype(raw_mask.dtype, np.integer)
+        or np.issubdtype(raw_mask.dtype, np.floating)
+    ):
+        raise ValueError(
+            "'solid_mask' must have bool, integer, or floating dtype, "
+            f"got {raw_mask.dtype}"
+        )
+    if not ((raw_mask == 0) | (raw_mask == 1)).all():
+        unique_vals = np.unique(raw_mask)
+        raise ValueError(f"'solid_mask' must contain only 0 and 1. Got: {unique_vals}")
+    return np.array(raw_mask, dtype=np.uint8, copy=True, order="C")
 
 
 def _load_stage4_field_bundles(
@@ -123,11 +143,9 @@ def _load_stage4_field_bundles(
     input_sha256 = compute_file_sha256(vel_path)
 
     u_key, v_key, scalar_key = _AXIS_COMPONENT_ROLES[ax]
-    needed_keys = {u_key, v_key}
-    if include_axial_as_scalar:
-        needed_keys.add(scalar_key)
 
     extracted: dict[str, list[np.ndarray]] = {}
+    explicit_mask_slices: list[np.ndarray] | None = None
     resolved_indices: list[int] = []
     volume_shape: tuple[int, ...] | None = None
 
@@ -155,45 +173,70 @@ def _load_stage4_field_bundles(
             elif arr_3d.shape != volume_shape:
                 raise ValueError("vx, vy, vz must all have the same shape")
 
-            if key in needed_keys:
-                extracted[key] = _extract_2d_slices(arr_3d, ax, resolved_indices)
+            # Extract all three velocity components so 3D magnitude masking and
+            # NaN validation remain accurate even when include_axial_as_scalar=False.
+            extracted[key] = _extract_2d_slices(arr_3d, ax, resolved_indices)
 
             # Release the 3D array immediately before reading the next component
             del arr_3d
+
+        if "solid_mask" in data:
+            mask_3d = data["solid_mask"]
+            if mask_3d.ndim != 3 or mask_3d.shape != volume_shape:
+                raise ValueError(
+                    "Optional 'solid_mask' in velocity_field.npz must be 3D with "
+                    f"shape {volume_shape}, got shape {mask_3d.shape}"
+                )
+            explicit_mask_slices = _extract_2d_slices(
+                mask_3d, ax, resolved_indices, dtype=None
+            )
+            del mask_3d
 
     with open(prov_path, encoding="utf-8") as f:
         raw_provenance = json.load(f)
 
     u_slices = extracted[u_key]
     v_slices = extracted[v_key]
-    scalar_slices = extracted[scalar_key] if include_axial_as_scalar else None
+    axial_slices = extracted[scalar_key]
 
     bundles: list[FieldBundle] = []
     for pos, sidx in enumerate(resolved_indices):
         u_2d = u_slices[pos]
         v_2d = v_slices[pos]
-        scalar_2d = scalar_slices[pos] if scalar_slices is not None else None
+        axial_2d = axial_slices[pos]
+        scalar_2d = axial_2d if include_axial_as_scalar else None
         grid_ny, grid_nx = u_2d.shape
 
-        # --- Solid detection from velocity threshold ---
-        mag_2d = np.sqrt(
-            u_2d**2 + v_2d**2 + (scalar_2d**2 if scalar_2d is not None else 0)
-        )
-        max_mag = mag_2d.max()
-        threshold = solid_threshold_fraction * max_mag if max_mag > 0 else 0.0
-        solid_mask = (mag_2d < threshold).astype(np.uint8)
-
         # --- Sort out NaN from solid region (Stage 4 uses 0-velocity not NaN) ---
-        # u/v should have no NaN; any NaN means data corruption
-        if np.isnan(u_2d).any() or np.isnan(v_2d).any():
+        # Velocity slices should have no NaN; any NaN means data corruption.
+        if np.isnan(u_2d).any() or np.isnan(v_2d).any() or np.isnan(axial_2d).any():
             raise ValueError(
                 "NaN found in sliced velocity field. Data may be corrupted. "
                 "Stage 4 should use zero-velocity for solid cells, not NaN."
             )
 
+        # --- Solid mask: honor explicit solid_mask if present, else threshold ---
+        if explicit_mask_slices is not None:
+            solid_mask = _validate_and_cast_solid_mask_slice(explicit_mask_slices[pos])
+            solid_detection_method = "explicit_solid_mask"
+        else:
+            mag_2d = np.sqrt(u_2d**2 + v_2d**2 + axial_2d**2)
+            max_mag = float(mag_2d.max())
+            if max_mag <= 0.0:
+                solid_mask = np.ones(mag_2d.shape, dtype=np.uint8)
+            else:
+                threshold = solid_threshold_fraction * max_mag
+                solid_mask = (mag_2d < threshold).astype(np.uint8)
+            solid_detection_method = "velocity_magnitude_threshold"
+
         # --- Build provenance from parsed stage4 provenance dict ---
         provenance = _build_stage4_provenance(
-            raw_provenance, grid_nx, grid_ny, ax, sidx
+            raw_provenance,
+            grid_nx,
+            grid_ny,
+            ax,
+            sidx,
+            solid_detection_method=solid_detection_method,
         )
 
         bundles.append(
@@ -215,9 +258,10 @@ def load_stage4_field_bundle(config: Stage4SliceConfig) -> FieldBundle:
     """Load a 2D bridge FieldBundle from a Stage 4 velocity_field.npz artifact.
 
     This function:
-    1. Reads velocity_field.npz (keys: vx, vy, vz) — read-only
+    1. Reads velocity_field.npz (keys: vx, vy, vz, optional solid_mask) — read-only
     2. Slices the 3D array at the requested z (or x/y) index
-    3. Detects solid cells via near-zero magnitude threshold
+    3. Uses explicit solid_mask if present, else detects solid cells via near-zero
+       velocity magnitude threshold (classifying zero-velocity slices as all-solid)
     4. Reads provenance.json to build FieldProvenance
     5. Returns a FieldBundle compatible with field_to_signatures()
 
@@ -255,6 +299,7 @@ def _build_stage4_provenance(
     grid_ny: int,
     slice_axis: str,
     slice_index: int,
+    solid_detection_method: str = "velocity_magnitude_threshold",
 ) -> FieldProvenance:
     """Build a FieldProvenance from an already-parsed Stage 4 provenance dict.
 
@@ -275,7 +320,7 @@ def _build_stage4_provenance(
     # Provenance preprocessing steps for the slicing operation (fresh list per slice)
     preprocessing = [
         f"stage4_velocity_field_slice:axis={slice_axis},index={slice_index}",
-        "solid_detection:method=velocity_magnitude_threshold",
+        f"solid_detection:method={solid_detection_method}",
         "axes_transpose:stage4_nx_ny_nz_to_bridge_ny_nx",
     ]
 
