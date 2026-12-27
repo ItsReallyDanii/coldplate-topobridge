@@ -28,11 +28,14 @@ from topobridge.encode.field_to_signature import (
     field_to_signatures,
 )
 from topobridge.ranking import (
+    COMBINED_FEATURES,
     PRIMARY_FEATURES,
     TOPOBRIDGE_STACK_FEATURES,
     SingleSliceRankingBlockedError,
     StandaloneTopoBridgeBlockedError,
+    evaluate_lofo_model,
     evaluate_promotion_gate,
+    fit_predict_ridge,
     run_lofo_benchmark,
     select_candidates,
     spearman_rho,
@@ -806,6 +809,165 @@ class TestLOFOBenchmarkAndPromotionGate:
         assert gv["verdict"] == "PASS"
         assert gv["secondary_ranking_enabled"] is True
         assert gv["promotion_status"] == "PROMOTION_ALLOWED"
+
+    @staticmethod
+    def _naive_lofo_predictions(
+        candidates: list[dict[str, Any]],
+        feature_names: tuple[str, ...] | list[str],
+        *,
+        alpha: float = 1.0,
+    ) -> np.ndarray:
+        families = [str(c["family"]) for c in candidates]
+        X = np.asarray(
+            [[float(c[f]) for f in feature_names] for c in candidates],
+            dtype=np.float64,
+        )
+        y = np.asarray(
+            [float(c["hotspot_temp_k"]) for c in candidates], dtype=np.float64
+        )
+        y_pred = np.empty_like(y)
+        for held_out in sorted(set(families)):
+            test_mask = np.array([f == held_out for f in families], dtype=bool)
+            y_pred[test_mask] = fit_predict_ridge(
+                X[~test_mask],
+                y[~test_mask],
+                X[test_mask],
+                alpha=alpha,
+            )
+        return y_pred
+
+    def test_lofo_sufficient_stats_matches_naive_ridge_standard_data(self):
+        candidates = _make_synthetic_lofo_dataset(tb_helpful=True, high_tpms_snr=True)
+        for features in (PRIMARY_FEATURES, COMBINED_FEATURES):
+            for alpha in (0.1, 1.0, 5.0):
+                report = evaluate_lofo_model(candidates, features, alpha=alpha)
+                actual_preds = np.asarray(
+                    [row["predicted_temp_k"] for row in report["predictions"]],
+                    dtype=np.float64,
+                )
+                ref_preds = self._naive_lofo_predictions(
+                    candidates, features, alpha=alpha
+                )
+                np.testing.assert_allclose(
+                    actual_preds, ref_preds, atol=1e-12, rtol=1e-12
+                )
+
+        # Larger randomized multi-family dataset
+        rng = np.random.default_rng(2026)
+        rand_candidates: list[dict[str, Any]] = []
+        for fam_idx in range(15):
+            for c_idx in range(12):
+                f0, f1, f2 = rng.normal(loc=[20.0, 0.5, -0.4], scale=[3.0, 0.1, 0.2])
+                y_val = 120.0 - 1.8 * f0 - 3.2 * f1 + 2.5 * f2 + rng.normal(scale=0.3)
+                rand_candidates.append(
+                    {
+                        "candidate_id": f"fam_{fam_idx}_c{c_idx}",
+                        "family": f"fam_{fam_idx:02d}",
+                        "wetted_area_cm2": float(f0),
+                        "porosity": float(f1),
+                        "log10_r_h": float(f2),
+                        "hotspot_temp_k": float(y_val),
+                    }
+                )
+        report = evaluate_lofo_model(rand_candidates, PRIMARY_FEATURES, alpha=1.0)
+        actual_preds = np.asarray(
+            [row["predicted_temp_k"] for row in report["predictions"]],
+            dtype=np.float64,
+        )
+        ref_preds = self._naive_lofo_predictions(
+            rand_candidates, PRIMARY_FEATURES, alpha=1.0
+        )
+        np.testing.assert_allclose(actual_preds, ref_preds, atol=1e-12, rtol=1e-12)
+
+    def test_lofo_sufficient_stats_constant_feature_in_training_fold(self):
+        rng = np.random.default_rng(7)
+        candidates: list[dict[str, Any]] = []
+        for fam_idx in range(6):
+            for c_idx in range(5):
+                # Feature f_const varies ONLY in fam_0, so when fam_0 is held out,
+                # f_const is identically constant across the entire training fold.
+                f_const = 42.0 + float(c_idx) * 2.5 if fam_idx == 0 else 42.0
+                f1 = float(rng.normal(loc=10.0, scale=2.0))
+                f2 = float(rng.normal(loc=0.5, scale=0.1))
+                y_val = 110.0 - 1.5 * f1 + 4.0 * f2 + 0.3 * f_const
+                candidates.append(
+                    {
+                        "candidate_id": f"f{fam_idx}_c{c_idx}",
+                        "family": f"fam_{fam_idx}",
+                        "f_const": f_const,
+                        "f1": f1,
+                        "f2": f2,
+                        "hotspot_temp_k": y_val,
+                    }
+                )
+        features = ("f_const", "f1", "f2")
+        for alpha in (0.0, 1.0):
+            report = evaluate_lofo_model(candidates, features, alpha=alpha)
+            actual_preds = np.asarray(
+                [row["predicted_temp_k"] for row in report["predictions"]],
+                dtype=np.float64,
+            )
+            ref_preds = self._naive_lofo_predictions(candidates, features, alpha=alpha)
+            np.testing.assert_allclose(actual_preds, ref_preds, atol=1e-12, rtol=1e-12)
+
+    def test_lofo_sufficient_stats_collinear_features_zero_alpha(self):
+        rng = np.random.default_rng(13)
+        candidates: list[dict[str, Any]] = []
+        for fam_idx in range(5):
+            for c_idx in range(6):
+                f1 = float(rng.normal(loc=5.0, scale=1.5))
+                f2 = float(rng.normal(loc=-2.0, scale=0.8))
+                f3 = 2.0 * f1 - 0.5 * f2 + 1.0  # exact linear combination
+                y_val = 100.0 - 2.1 * f1 + 1.4 * f2 + float(rng.normal(scale=0.1))
+                candidates.append(
+                    {
+                        "candidate_id": f"col_{fam_idx}_c{c_idx}",
+                        "family": f"fam_{fam_idx}",
+                        "f1": f1,
+                        "f2": f2,
+                        "f3": f3,
+                        "hotspot_temp_k": y_val,
+                    }
+                )
+        features = ("f1", "f2", "f3")
+        report = evaluate_lofo_model(candidates, features, alpha=0.0)
+        actual_preds = np.asarray(
+            [row["predicted_temp_k"] for row in report["predictions"]],
+            dtype=np.float64,
+        )
+        ref_preds = self._naive_lofo_predictions(candidates, features, alpha=0.0)
+        np.testing.assert_allclose(actual_preds, ref_preds, atol=1e-12, rtol=1e-12)
+
+    def test_lofo_sufficient_stats_large_feature_offsets(self):
+        rng = np.random.default_rng(99)
+        candidates: list[dict[str, Any]] = []
+        for fam_idx in range(6):
+            for c_idx in range(8):
+                base1 = float(rng.normal(loc=0.0, scale=1.0))
+                base2 = float(rng.normal(loc=0.0, scale=1.0))
+                y_val = 300.0 - 2.5 * base1 + 1.7 * base2 + float(rng.normal(scale=0.2))
+                candidates.append(
+                    {
+                        "candidate_id": f"off_{fam_idx}_c{c_idx}",
+                        "family": f"fam_{fam_idx}",
+                        "f1": 1e8 + base1,
+                        "f2": -1e8 + base2,
+                        "hotspot_temp_k": y_val,
+                    }
+                )
+        features = ("f1", "f2")
+        report = evaluate_lofo_model(candidates, features, alpha=1.0)
+        actual_preds = np.asarray(
+            [row["predicted_temp_k"] for row in report["predictions"]],
+            dtype=np.float64,
+        )
+        ref_preds = self._naive_lofo_predictions(candidates, features, alpha=1.0)
+        np.testing.assert_allclose(actual_preds, ref_preds, atol=1e-6, rtol=1e-9)
+
+    def test_lofo_evaluate_rejects_negative_alpha(self):
+        candidates = _make_synthetic_lofo_dataset(tb_helpful=True, high_tpms_snr=True)
+        with pytest.raises(ValueError, match=r"Regularization alpha must be >= 0\.0"):
+            evaluate_lofo_model(candidates, PRIMARY_FEATURES, alpha=-0.25)
 
     @staticmethod
     def _valid_gate_verdict() -> dict[str, Any]:
