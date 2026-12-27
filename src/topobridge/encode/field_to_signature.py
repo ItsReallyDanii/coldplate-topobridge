@@ -66,6 +66,7 @@ class EncoderOutput:
 def field_to_signatures(
     bundle: FieldBundle,
     low_signal_threshold_fraction: float = _DEFAULT_LOW_SIGNAL_FRACTION,
+    include_records: bool = True,
 ) -> EncoderOutput:
     """Encode a validated FieldBundle into a bridge-local signature stream.
 
@@ -73,13 +74,15 @@ def field_to_signatures(
     1. Compute vector magnitude at every pixel
     2. Determine low-signal mask: fluid pixels where magnitude < threshold
     3. Compute theta_bridge = atan2(v, u) for non-solid, non-low-signal pixels
-    4. Generate deterministic per-pixel records
+    4. Generate deterministic per-pixel records (when include_records is True)
     5. Compute summary statistics
 
     Args:
         bundle: Validated FieldBundle from load_field_bundle().
         low_signal_threshold_fraction: Pixels with magnitude < this fraction of
             max magnitude are flagged as low-signal. Default 0.01 (1%).
+        include_records: Whether to hash and allocate per-pixel SignatureRecord
+            objects. Set to False when only summary/array outputs are needed.
 
     Returns:
         EncoderOutput with records, fields, and summary.
@@ -123,34 +126,35 @@ def field_to_signatures(
 
     # Step 4: Generate records
     # Use deterministic record IDs: sha256(input_hash + ":" + i + ":" + j)[:16]
-    input_sha = bundle.input_sha256
     records: list[SignatureRecord] = []
 
-    for i in range(ny):
-        for j in range(nx):
-            rec_id = _deterministic_record_id(input_sha, i, j)
-            is_solid = bool(solid_mask[i, j])
-            is_low_sig = bool(low_signal_mask[i, j])
-            mag = float(magnitude_field[i, j])
+    if include_records:
+        input_sha = bundle.input_sha256
+        for i in range(ny):
+            for j in range(nx):
+                rec_id = _deterministic_record_id(input_sha, i, j)
+                is_solid = bool(solid_mask[i, j])
+                is_low_sig = bool(low_signal_mask[i, j])
+                mag = float(magnitude_field[i, j])
 
-            theta_val = None if is_solid or is_low_sig else float(theta_field[i, j])
+                theta_val = None if is_solid or is_low_sig else float(theta_field[i, j])
 
-            sc_val = float(scalar[i, j]) if scalar is not None else None
+                sc_val = float(scalar[i, j]) if scalar is not None else None
 
-            records.append(
-                SignatureRecord(
-                    schema_version="1.0.0",
-                    bridge_schema_id="bridge_signature_stream",
-                    record_id=rec_id,
-                    i=i,
-                    j=j,
-                    is_solid=is_solid,
-                    is_low_signal=is_low_sig,
-                    theta_bridge=theta_val,
-                    magnitude=mag,
-                    scalar=sc_val,
+                records.append(
+                    SignatureRecord(
+                        schema_version="1.0.0",
+                        bridge_schema_id="bridge_signature_stream",
+                        record_id=rec_id,
+                        i=i,
+                        j=j,
+                        is_solid=is_solid,
+                        is_low_signal=is_low_sig,
+                        theta_bridge=theta_val,
+                        magnitude=mag,
+                        scalar=sc_val,
+                    )
                 )
-            )
 
     # Step 5: Summary statistics
     # Only computed over active (non-solid, non-low-signal) pixels
@@ -187,6 +191,12 @@ def field_to_signatures(
         mag_std = 0.0
         gradient_mean = 0.0
         gradient_max = 0.0
+
+    transverse_max_ratio: float | None = None
+    if scalar is not None:
+        mean_abs_scalar = float(np.nanmean(np.abs(scalar)))
+        if mean_abs_scalar > 0:
+            transverse_max_ratio = float(max_mag / mean_abs_scalar)
 
     summary = {
         "schema_version": "1.0.0",
@@ -230,18 +240,12 @@ def field_to_signatures(
             "Correspondence between gradient_stats and flow topology",
             "Equivalence with TopoStream token semantics",
         ],
-        # Transverse-to-axial ratio: present only when scalar (axial) field exists.
-        # This is the G5 gate criterion for Darcy fields with zero transverse flow.
+        # Transverse-to-axial ratio: present only when scalar (axial) field is
+        # available. This is the correct G5 gate criterion for Darcy fields with
+        # zero transverse flow.
         # Value < 1e-5 indicates the transverse field is at machine-epsilon noise level.
         # NOT a physical claim — a numerical validity check for atan2 inputs.
-        "transverse_max_ratio": (
-            float(max_mag / float(np.nanmean(np.abs(scalar))))
-            if (
-                bundle.scalar is not None
-                and float(np.nanmean(np.abs(bundle.scalar))) > 0
-            )
-            else None
-        ),
+        "transverse_max_ratio": transverse_max_ratio,
     }
 
     return EncoderOutput(
@@ -329,6 +333,7 @@ def encode_field_stack(
         enc = field_to_signatures(
             bundle,
             low_signal_threshold_fraction=low_signal_threshold_fraction,
+            include_records=False,
         )
         slice_outputs.append(enc)
         s = enc.summary
@@ -386,7 +391,7 @@ def encode_field_stack(
         "per_slice_summaries": per_slice_summaries,
     }
     stack_sha256 = hashlib.sha256(
-        json.dumps(canonical_payload, sort_keys=True).encode()
+        json.dumps(canonical_payload, sort_keys=True).encode("utf-8")
     ).hexdigest()
 
     first_prov = sorted_bundles[0].provenance
@@ -394,7 +399,7 @@ def encode_field_stack(
         "schema_version": "1.0.0",
         "bridge_schema_id": "bridge_stack_summary",
         "stack_sha256": stack_sha256,
-        "input_sha256s": sorted({b.input_sha256 for b in sorted_bundles}),
+        "input_sha256s": sorted(set(b.input_sha256 for b in sorted_bundles)),
         "source_repo": first_prov.source_repo,
         "source_stage": first_prov.source_stage,
         "source_artifact": first_prov.source_artifact,

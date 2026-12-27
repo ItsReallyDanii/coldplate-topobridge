@@ -1,4 +1,4 @@
-"""Primary physical selection and gated multi-slice TopoBridge secondary ranker.
+"""Primary physical candidate selection and gated multi-slice secondary ranker.
 
 Policy enforced by this module:
   1. Primary selection ALWAYS computes and ranks candidates using the 3-feature
@@ -16,6 +16,7 @@ NOT_PROVEN: physical or topological equivalence with TopoStream vortex tokens.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from typing import Any
 
@@ -81,6 +82,19 @@ def validate_requested_features(
         )
 
 
+def _parse_finite_float(val: Any) -> float | None:
+    """Parse a finite float, rejecting None, bools, non-numerics, NaN, and +/-Inf."""
+    if val is None or isinstance(val, (bool, np.bool_)):
+        return None
+    try:
+        parsed = float(val)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(parsed):
+        return None
+    return parsed
+
+
 def verify_gate_artifact(
     gate_artifact: dict[str, Any] | None,
 ) -> tuple[bool, list[str]]:
@@ -96,6 +110,9 @@ def verify_gate_artifact(
             "secondary ranking defaults to disabled."
         ]
 
+    if not isinstance(gate_artifact, dict):
+        return False, ["Invalid gate artifact structure."]
+
     gv = gate_artifact.get("gate_verdict", gate_artifact)
     if not isinstance(gv, dict):
         return False, ["Invalid gate artifact structure."]
@@ -105,11 +122,17 @@ def verify_gate_artifact(
     if gv.get("verdict") != "PASS" or gv.get("gate_passed") is not True:
         reasons.append("Gate artifact verdict is not PASS.")
 
-    if gv.get("promotion_status") == "PROMOTION_BLOCKED":
-        reasons.append("Gate artifact promotion_status is PROMOTION_BLOCKED.")
+    if gv.get("promotion_status") != "PROMOTION_ALLOWED":
+        reasons.append(
+            f"Gate artifact promotion_status must be 'PROMOTION_ALLOWED' "
+            f"(got {gv.get('promotion_status')!r})."
+        )
 
-    if gv.get("secondary_ranking_enabled") is False:
-        reasons.append("Gate artifact has secondary_ranking_enabled=False.")
+    if gv.get("secondary_ranking_enabled") is not True:
+        reasons.append(
+            f"Gate artifact secondary_ranking_enabled must be True "
+            f"(got {gv.get('secondary_ranking_enabled')!r})."
+        )
 
     fidelity = gv.get("solver_fidelity")
     if fidelity != REQUIRED_SOLVER_FIDELITY:
@@ -118,53 +141,68 @@ def verify_gate_artifact(
             f"'{REQUIRED_SOLVER_FIDELITY}'."
         )
 
-    w_vs_3f = gv.get("w_without_minus_with_vs_baseline_3f_k")
-    if w_vs_3f is None or float(w_vs_3f) <= 0.0:
+    w_vs_3f_raw = gv.get("w_without_minus_with_vs_baseline_3f_k")
+    w_vs_3f = _parse_finite_float(w_vs_3f_raw)
+    if w_vs_3f is None or not (w_vs_3f > 0.0):
         reasons.append(
-            "W(without) - W(with) vs 3-feature baseline must be > 0.0 K "
-            f"(got {w_vs_3f})."
+            "W(without) - W(with) vs 3-feature baseline must be finite and "
+            f"> 0.0 K (got {w_vs_3f_raw})."
         )
 
-    w_vs_area = gv.get("w_without_minus_with_vs_wetted_area_k")
-    if w_vs_area is None or float(w_vs_area) <= 0.0:
+    w_vs_area_raw = gv.get("w_without_minus_with_vs_wetted_area_k")
+    w_vs_area = _parse_finite_float(w_vs_area_raw)
+    if w_vs_area is None or not (w_vs_area > 0.0):
         reasons.append(
-            "W(without) - W(with) vs wetted_area_cm2 alone must be > 0.0 K "
-            f"(got {w_vs_area})."
+            "W(without) - W(with) vs wetted_area_cm2 alone must be finite and "
+            f"> 0.0 K (got {w_vs_area_raw})."
         )
 
-    rho_delta = gv.get("spearman_rho_delta_vs_baseline_3f")
-    if rho_delta is None or float(rho_delta) <= 0.0:
+    rho_delta_raw = gv.get("spearman_rho_delta_vs_baseline_3f")
+    rho_delta = _parse_finite_float(rho_delta_raw)
+    if rho_delta is None or not (rho_delta > 0.0):
         reasons.append(
-            f"LOFO Spearman rho improvement must be > 0.0 (got {rho_delta})."
+            "LOFO Spearman rho improvement must be finite and > 0.0 "
+            f"(got {rho_delta_raw})."
         )
 
-    reg_3f = gv.get("worst_family_regression_vs_baseline_3f_k")
-    if reg_3f is None or float(reg_3f) > _REGRESSION_TOLERANCE_K:
+    reg_3f_raw = gv.get("worst_family_regression_vs_baseline_3f_k")
+    reg_3f = _parse_finite_float(reg_3f_raw)
+    if reg_3f is None or not (0.0 <= reg_3f <= _REGRESSION_TOLERANCE_K):
         reasons.append(
-            "Worst-family regression vs 3-feature baseline must be 0.0 K "
-            f"(got {reg_3f})."
+            f"Worst-family regression vs 3-feature baseline must be finite and in "
+            f"[0.0, {_REGRESSION_TOLERANCE_K}] K (got {reg_3f_raw})."
         )
 
-    reg_area = gv.get("worst_family_regression_vs_wetted_area_k")
-    if reg_area is None or float(reg_area) > _REGRESSION_TOLERANCE_K:
+    reg_area_raw = gv.get("worst_family_regression_vs_wetted_area_k")
+    reg_area = _parse_finite_float(reg_area_raw)
+    if reg_area is None or not (0.0 <= reg_area <= _REGRESSION_TOLERANCE_K):
         reasons.append(
-            "Worst-family regression vs wetted_area_cm2 alone must be 0.0 K "
-            f"(got {reg_area})."
+            f"Worst-family regression vs wetted_area_cm2 alone must be finite and in "
+            f"[0.0, {_REGRESSION_TOLERANCE_K}] K (got {reg_area_raw})."
         )
 
-    snr_info = gv.get("tpms_slice_snr") or {}
-    theta_snr = snr_info.get("theta_std_snr")
-    grad_snr = snr_info.get("grad_mean_snr")
-    if (
-        theta_snr is None
-        or grad_snr is None
-        or float(theta_snr) <= TPMS_SNR_THRESHOLD
-        or float(grad_snr) <= TPMS_SNR_THRESHOLD
-    ):
+    snr_info = gv.get("tpms_slice_snr")
+    if not isinstance(snr_info, dict):
         reasons.append(
-            f"TPMS slice-to-slice SNR must exceed {TPMS_SNR_THRESHOLD} "
-            f"(got theta_std_snr={theta_snr}, grad_mean_snr={grad_snr})."
+            "TPMS slice-to-slice SNR must be a mapping with finite values "
+            f"> {TPMS_SNR_THRESHOLD} (got {snr_info!r})."
         )
+    else:
+        theta_snr_raw = snr_info.get("theta_std_snr")
+        grad_snr_raw = snr_info.get("grad_mean_snr")
+        theta_snr = _parse_finite_float(theta_snr_raw)
+        grad_snr = _parse_finite_float(grad_snr_raw)
+        if (
+            theta_snr is None
+            or grad_snr is None
+            or not (theta_snr > TPMS_SNR_THRESHOLD)
+            or not (grad_snr > TPMS_SNR_THRESHOLD)
+        ):
+            reasons.append(
+                f"TPMS slice-to-slice SNR must be finite and exceed "
+                f"{TPMS_SNR_THRESHOLD} (got theta_std_snr={theta_snr_raw}, "
+                f"grad_mean_snr={grad_snr_raw})."
+            )
 
     return len(reasons) == 0, reasons
 
@@ -274,9 +312,8 @@ def select_candidates(
       (`feature_mode='standalone_topobridge'` or TopoBridge features without
       primary physical baseline).
     - Always blocks single-slice `theta_std` / `grad_mean` ranking.
-    - Always computes primary physical ranking
-      (`wetted_area_cm2`, `porosity`, `log10_r_h`) first with zero dependency
-      on TopoBridge outputs.
+    - Always computes primary physical ranking (`wetted_area_cm2`, `porosity`,
+      `log10_r_h`) first with zero dependency on TopoBridge outputs.
     - Secondary multi-slice TopoBridge ranking defaults to DISABLED and only activates
       when `enable_secondary_topobridge=True` AND `gate_artifact` passes every
       Navier-Stokes CHT LOFO promotion gate check.

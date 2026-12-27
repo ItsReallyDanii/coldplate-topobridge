@@ -28,7 +28,7 @@ from topobridge.adapters.stage4_velocity_adapter import (
     load_stage4_field_bundle,
 )
 from topobridge.encode.field_to_signature import field_to_signatures
-from topobridge.io.provenance import build_manifest, build_run_provenance
+from topobridge.io.bundle_writer import write_artifact_bundle
 from topobridge.io.schema_validate import validate_bundle_dir
 
 # Locate sibling coldplate-design-engine relative to THIS repo
@@ -86,7 +86,7 @@ class TestStage4SmokeAdapter:
 
     @requires_real_smoke
     def test_smoke_solid_fraction_matches_provenance(self):
-        """Detected solid fraction from threshold must be close to provenance porosity.
+        """Detected solid fraction from velocity threshold should match porosity.
 
         Expected: solid_fraction ≈ 1 - porosity = 1 - 0.555192 = 0.444808
         Tolerance: ±5% — threshold detection is NOT perfectly calibrated (NOT_PROVEN).
@@ -165,7 +165,7 @@ class TestStage4SmokeAdapter:
 
     @requires_real_smoke
     def test_smoke_encoding_produces_nontrivial_theta(self):
-        """Smoke field is a 3D diamond TPMS geometry — cross-section has varied flow.
+        """Smoke field is a 3D diamond TPMS geometry with varied cross-section flow.
 
         NOT_PROVEN: that theta_std reflects any specific physical quantity.
         IMPLEMENTED: checks the encoder does not produce a trivially uniform output.
@@ -196,57 +196,12 @@ class TestStage4SmokeAdapter:
         output = field_to_signatures(bundle)
 
         output_dir = tmp_path / "stage4_smoke_run"
-        output_dir.mkdir()
-
-        ny, nx = bundle.shape
-        mag = output.magnitude_field
-        fluid_mask_arr = ~bundle.solid_mask.astype(bool)
-        mag_stats = {
-            "mean": float(mag[fluid_mask_arr].mean()) if fluid_mask_arr.any() else 0.0,
-            "std": float(mag[fluid_mask_arr].std()) if fluid_mask_arr.any() else 0.0,
-            "min": float(mag[fluid_mask_arr].min()) if fluid_mask_arr.any() else 0.0,
-            "max": float(mag[fluid_mask_arr].max()) if fluid_mask_arr.any() else 0.0,
-        }
-
-        field_contract = {
-            "schema_version": "1.0.0",
-            "bridge_schema_id": "bridge_field_frame",
-            "input_file": str(_REAL_VEL_SMOKE),
-            "input_sha256": bundle.input_sha256,
-            "provenance": bundle.provenance.to_dict(),
-            "field_shape": [ny, nx],
-            "field_dtype": "float64",
-            "has_scalar": bundle.scalar is not None,
-            "solid_mask_fraction": float(bundle.solid_mask.mean()),
-            "low_signal_fraction": output.summary["low_signal_fraction"],
-            "low_signal_threshold": output.low_signal_threshold,
-            "magnitude_stats": mag_stats,
-        }
-        with open(output_dir / "field_contract.json", "w") as f:
-            json.dump(field_contract, f, indent=2, sort_keys=True)
-
-        with open(output_dir / "signatures.jsonl", "w") as f:
-            f.writelines(
-                json.dumps(rec.to_dict(), sort_keys=True) + "\n"
-                for rec in output.records
-            )
-
-        with open(output_dir / "summary.json", "w") as f:
-            json.dump(output.summary, f, indent=2, sort_keys=True)
-
-        run_prov = build_run_provenance(
-            input_sha256=bundle.input_sha256,
-            source_repo=bundle.provenance.source_repo,
-            source_stage=bundle.provenance.source_stage,
-            source_artifact=bundle.provenance.source_artifact,
-            source_commit=bundle.provenance.source_commit,
-            preprocessing=bundle.provenance.preprocessing,
-            grid_shape=bundle.shape,
-            low_signal_threshold=output.low_signal_threshold,
+        write_artifact_bundle(
+            output_dir=output_dir,
+            bundle=bundle,
+            encoder_output=output,
+            input_file=_REAL_VEL_SMOKE,
         )
-        manifest = build_manifest(output_dir, bundle.input_sha256, run_prov)
-        with open(output_dir / "manifest.json", "w") as f:
-            json.dump(manifest, f, indent=2, sort_keys=True)
 
         # Validate the bundle
         results = validate_bundle_dir(output_dir)

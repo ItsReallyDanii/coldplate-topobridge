@@ -8,15 +8,30 @@ explicit provenance class attached to each case.
 from __future__ import annotations
 
 import argparse
-import io
-import json
-import subprocess
-import zipfile
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+
+EXPERIMENTS_ROOT = Path(__file__).resolve().parents[1]
+if str(EXPERIMENTS_ROOT) not in sys.path:
+    sys.path.insert(0, str(EXPERIMENTS_ROOT))
+
+from _common import (
+    DOMAIN_X_MAX,
+    DOMAIN_X_MIN,
+    DOMAIN_Y_MAX,
+    DOMAIN_Y_MIN,
+    STRAIGHT_CHANNEL_HEIGHT,
+    _ZIP_TIMESTAMP,
+    _get_repo_git_sha,
+    _make_cell_centered_grid,
+    _variable_height_channel_streamfunction,
+    _write_deterministic_npz,
+    _write_json,
+)
 
 
 EXPERIMENT_LABEL = "EXPERIMENTAL_SANDBOX_ANALYTICAL_2D_CRITIC"
@@ -24,12 +39,6 @@ EXPERIMENT_ID = "analytical_2d_critic_v1"
 FIXED_FROZEN_AT = "2026-03-11T00:00:00Z"
 DEFAULT_NX = 96
 DEFAULT_NY = 64
-DOMAIN_X_MIN = 0.0
-DOMAIN_X_MAX = 1.0
-DOMAIN_Y_MIN = -0.6
-DOMAIN_Y_MAX = 0.6
-STRAIGHT_CHANNEL_HEIGHT = 0.8
-_ZIP_TIMESTAMP = (2026, 3, 11, 0, 0, 0)
 
 
 @dataclass(frozen=True)
@@ -275,48 +284,6 @@ def _build_single_obstruction_case(nx: int, ny: int) -> dict[str, object]:
     }
 
 
-def _variable_height_channel_streamfunction(
-    x: np.ndarray,
-    y2d: np.ndarray,
-    height: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Streamfunction-derived channel field for a slit with variable height."""
-    height2d = np.broadcast_to(height[np.newaxis, :], y2d.shape)
-    half_height2d = 0.5 * height2d
-    fluid_mask = np.abs(y2d) <= half_height2d
-
-    dheight_dx = np.gradient(height, x, edge_order=2)
-    dheight_dx_2d = np.broadcast_to(dheight_dx[np.newaxis, :], y2d.shape)
-
-    q_flux = 0.5 * STRAIGHT_CHANNEL_HEIGHT
-
-    eta = np.zeros_like(y2d, dtype=np.float64)
-    eta[fluid_mask] = 2.0 * y2d[fluid_mask] / height2d[fluid_mask]
-
-    u = np.zeros_like(y2d, dtype=np.float64)
-    v = np.zeros_like(y2d, dtype=np.float64)
-    u[fluid_mask] = (2.0 * q_flux / height2d[fluid_mask]) * (1.0 - eta[fluid_mask] ** 2)
-    v[fluid_mask] = (
-        q_flux
-        * eta[fluid_mask]
-        * (1.0 - eta[fluid_mask] ** 2)
-        * dheight_dx_2d[fluid_mask]
-        / height2d[fluid_mask]
-    )
-
-    solid_mask = (~fluid_mask).astype(np.uint8)
-    return u, v, solid_mask
-
-
-def _make_cell_centered_grid(nx: int, ny: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    dx = (DOMAIN_X_MAX - DOMAIN_X_MIN) / nx
-    dy = (DOMAIN_Y_MAX - DOMAIN_Y_MIN) / ny
-    x = np.linspace(DOMAIN_X_MIN + 0.5 * dx, DOMAIN_X_MAX - 0.5 * dx, nx, dtype=np.float64)
-    y = np.linspace(DOMAIN_Y_MIN + 0.5 * dy, DOMAIN_Y_MAX - 0.5 * dy, ny, dtype=np.float64)
-    x2d, y2d = np.meshgrid(x, y)
-    return x, y, x2d, y2d
-
-
 def _base_meta(
     case_id: str,
     geometry_case: str,
@@ -367,42 +334,6 @@ def _base_meta(
             ],
         },
     }
-
-
-def _write_deterministic_npz(path: Path, arrays: dict[str, np.ndarray]) -> None:
-    path = Path(path)
-    with zipfile.ZipFile(path, mode="w", compression=zipfile.ZIP_STORED) as archive:
-        for key in sorted(arrays.keys()):
-            buffer = io.BytesIO()
-            np.save(buffer, arrays[key], allow_pickle=False)
-            info = zipfile.ZipInfo(filename=f"{key}.npy", date_time=_ZIP_TIMESTAMP)
-            info.compress_type = zipfile.ZIP_STORED
-            info.external_attr = 0o600 << 16
-            archive.writestr(info, buffer.getvalue())
-
-
-def _write_json(path: Path, payload: dict[str, object]) -> None:
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(payload, handle, indent=2, sort_keys=True)
-        handle.write("\n")
-
-
-def _get_repo_git_sha(output_root: Path) -> str | None:
-    try:
-        result = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            cwd=str(Path(output_root).resolve().parents[1]),
-            check=False,
-        )
-    except Exception:
-        return None
-
-    if result.returncode == 0:
-        return result.stdout.strip()
-    return None
 
 
 def _format_rows(artifacts: Iterable[CaseArtifact]) -> list[str]:

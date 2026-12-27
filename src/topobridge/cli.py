@@ -27,12 +27,9 @@ from topobridge.adapters.stage4_velocity_adapter import (
     load_stage4_field_bundle,
     load_stage4_field_stack,
 )
-from topobridge.encode.field_to_signature import (
-    encode_field_stack,
-    field_to_signatures,
-)
+from topobridge.encode.field_to_signature import encode_field_stack, field_to_signatures
+from topobridge.io.bundle_writer import write_artifact_bundle
 from topobridge.io.provenance import (
-    build_manifest,
     build_run_provenance,
     compute_file_sha256,
 )
@@ -78,7 +75,7 @@ def cmd_run(args) -> int:
         encoder_output = field_to_signatures(
             bundle, low_signal_threshold_fraction=threshold
         )
-    except (ValueError, TypeError, KeyError, ArithmeticError, RuntimeError) as e:
+    except (ValueError, TypeError, RuntimeError) as e:
         print(f"ESCALATE: Encoding failed: {e}", file=sys.stderr)
         return 1
 
@@ -92,66 +89,12 @@ def cmd_run(args) -> int:
     )
 
     # Step 3: Write outputs
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    # --- field_contract.json ---
-    ny, nx = bundle.shape
-    mag = encoder_output.magnitude_field
-    fluid_mask = ~bundle.solid_mask.astype(bool)
-    if fluid_mask.any():
-        fluid_mags = mag[fluid_mask]
-        mag_stats = {
-            "mean": float(fluid_mags.mean()),
-            "std": float(fluid_mags.std()),
-            "min": float(fluid_mags.min()),
-            "max": float(fluid_mags.max()),
-        }
-    else:
-        mag_stats = {"mean": 0.0, "std": 0.0, "min": 0.0, "max": 0.0}
-
-    field_contract = {
-        "schema_version": "1.0.0",
-        "bridge_schema_id": "bridge_field_frame",
-        "input_file": str(artifact_path),
-        "input_sha256": bundle.input_sha256,
-        "provenance": bundle.provenance.to_dict(),
-        "field_shape": [ny, nx],
-        "field_dtype": "float64",
-        "has_scalar": bundle.scalar is not None,
-        "solid_mask_fraction": float(bundle.solid_mask.mean()),
-        "low_signal_fraction": summary["low_signal_fraction"],
-        "low_signal_threshold": encoder_output.low_signal_threshold,
-        "magnitude_stats": mag_stats,
-    }
-
-    with open(output_dir / "field_contract.json", "w", encoding="utf-8") as f:
-        json.dump(field_contract, f, indent=2, sort_keys=True)
-
-    # --- signatures.jsonl ---
-    with open(output_dir / "signatures.jsonl", "w", encoding="utf-8") as f:
-        f.writelines(
-            json.dumps(rec.to_dict(), sort_keys=True) + "\n"
-            for rec in encoder_output.records
-        )
-
-    # --- summary.json ---
-    with open(output_dir / "summary.json", "w", encoding="utf-8") as f:
-        json.dump(encoder_output.summary, f, indent=2, sort_keys=True)
-
-    # --- manifest.json ---
-    run_prov = build_run_provenance(
-        input_sha256=bundle.input_sha256,
-        source_repo=bundle.provenance.source_repo,
-        source_stage=bundle.provenance.source_stage,
-        source_artifact=bundle.provenance.source_artifact,
-        source_commit=bundle.provenance.source_commit,
-        preprocessing=bundle.provenance.preprocessing,
-        grid_shape=bundle.shape,
-        low_signal_threshold=encoder_output.low_signal_threshold,
+    manifest = write_artifact_bundle(
+        output_dir=output_dir,
+        bundle=bundle,
+        encoder_output=encoder_output,
+        input_file=artifact_path,
     )
-    manifest = build_manifest(output_dir, bundle.input_sha256, run_prov)
-    with open(output_dir / "manifest.json", "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=2, sort_keys=True)
 
     print(f"[bridge:run] Artifact bundle written to: {output_dir}")
     print(f"[bridge:run] Run SHA256: {manifest['bridge_run_sha256'][:12]}...")
@@ -237,7 +180,7 @@ def cmd_stage4(args) -> int:
         encoder_output = field_to_signatures(
             bundle, low_signal_threshold_fraction=args.low_signal_threshold
         )
-    except (ValueError, TypeError, KeyError, ArithmeticError, RuntimeError) as e:
+    except (ValueError, TypeError, RuntimeError) as e:
         print(f"ESCALATE: Encoding failed: {e}", file=sys.stderr)
         return 1
 
@@ -251,62 +194,12 @@ def cmd_stage4(args) -> int:
     )
 
     # Step 3: Write outputs
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    ny, nx = bundle.shape
-    mag = encoder_output.magnitude_field
-    fluid_mask_arr = ~bundle.solid_mask.astype(bool)
-    if fluid_mask_arr.any():
-        fluid_mags = mag[fluid_mask_arr]
-        mag_stats = {
-            "mean": float(fluid_mags.mean()),
-            "std": float(fluid_mags.std()),
-            "min": float(fluid_mags.min()),
-            "max": float(fluid_mags.max()),
-        }
-    else:
-        mag_stats = {"mean": 0.0, "std": 0.0, "min": 0.0, "max": 0.0}
-
-    field_contract = {
-        "schema_version": "1.0.0",
-        "bridge_schema_id": "bridge_field_frame",
-        "input_file": str(vel_path),
-        "input_sha256": bundle.input_sha256,
-        "provenance": bundle.provenance.to_dict(),
-        "field_shape": [ny, nx],
-        "field_dtype": "float64",
-        "has_scalar": bundle.scalar is not None,
-        "solid_mask_fraction": float(bundle.solid_mask.mean()),
-        "low_signal_fraction": summary["low_signal_fraction"],
-        "low_signal_threshold": encoder_output.low_signal_threshold,
-        "magnitude_stats": mag_stats,
-    }
-
-    with open(output_dir / "field_contract.json", "w", encoding="utf-8") as f:
-        json.dump(field_contract, f, indent=2, sort_keys=True)
-
-    with open(output_dir / "signatures.jsonl", "w", encoding="utf-8") as f:
-        f.writelines(
-            json.dumps(rec.to_dict(), sort_keys=True) + "\n"
-            for rec in encoder_output.records
-        )
-
-    with open(output_dir / "summary.json", "w", encoding="utf-8") as f:
-        json.dump(encoder_output.summary, f, indent=2, sort_keys=True)
-
-    run_prov = build_run_provenance(
-        input_sha256=bundle.input_sha256,
-        source_repo=bundle.provenance.source_repo,
-        source_stage=bundle.provenance.source_stage,
-        source_artifact=bundle.provenance.source_artifact,
-        source_commit=bundle.provenance.source_commit,
-        preprocessing=bundle.provenance.preprocessing,
-        grid_shape=bundle.shape,
-        low_signal_threshold=encoder_output.low_signal_threshold,
+    manifest = write_artifact_bundle(
+        output_dir=output_dir,
+        bundle=bundle,
+        encoder_output=encoder_output,
+        input_file=vel_path,
     )
-    manifest = build_manifest(output_dir, bundle.input_sha256, run_prov)
-    with open(output_dir / "manifest.json", "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=2, sort_keys=True)
 
     print(f"[bridge:stage4] Artifact bundle written to: {output_dir}")
     print(f"[bridge:stage4] Run SHA256: {manifest['bridge_run_sha256'][:12]}...")
@@ -321,7 +214,7 @@ def _parse_slice_indices_arg(raw: str | None):
 
 
 def cmd_stack(args) -> int:
-    """Deterministically encode and aggregate an axial stack of 2D slices.
+    """Deterministically encode and aggregate an axial stack of 2D cross-section slices.
 
     Supports either:
       - Stage 4 3D velocity_field.npz + provenance.json
@@ -397,10 +290,8 @@ def cmd_stack(args) -> int:
         source_commit=first_bundle.provenance.source_commit,
         preprocessing=[
             *first_bundle.provenance.preprocessing,
-            (
-                f"multi_slice_stack_aggregation:axis={stack_output.slice_axis},"
-                f"indices={stack_output.slice_indices}"
-            ),
+            f"multi_slice_stack_aggregation:axis={stack_output.slice_axis},"
+            f"indices={stack_output.slice_indices}",
         ],
         grid_shape=first_bundle.shape,
         low_signal_threshold=float(args.low_signal_threshold),
@@ -444,7 +335,7 @@ def cmd_stack(args) -> int:
 
 
 def cmd_benchmark(args) -> int:
-    """Run the strict LOFO benchmark harness and emit a gate verdict."""
+    """Run the strict LOFO benchmark harness and emit a machine-readable verdict."""
     dataset_path = Path(args.dataset).resolve()
     if not dataset_path.exists():
         print(f"Error: dataset not found: {dataset_path}", file=sys.stderr)
@@ -465,8 +356,8 @@ def cmd_benchmark(args) -> int:
             tpms_snr = payload.get("tpms_slice_snr")
         else:
             raise ValueError(
-                "Dataset JSON must be a list of candidates or an object with "
-                "'candidates'."
+                "Dataset JSON must be a list of candidates or an object "
+                "with 'candidates'."
             )
 
         report = run_lofo_benchmark(
@@ -478,15 +369,7 @@ def cmd_benchmark(args) -> int:
             tpms_slice_snr=tpms_snr,
             include_standalone_diagnostic=args.include_standalone_diagnostic,
         )
-    except (
-        OSError,
-        json.JSONDecodeError,
-        ValueError,
-        TypeError,
-        KeyError,
-        ArithmeticError,
-        RuntimeError,
-    ) as e:
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
         print(f"ESCALATE: LOFO benchmark failed: {e}", file=sys.stderr)
         return 1
 
@@ -506,8 +389,14 @@ def cmd_benchmark(args) -> int:
     return 0
 
 
+def _reject_non_standard_json_constant(constant: str) -> None:
+    raise ValueError(
+        f"Non-standard JSON constant not allowed in gate artifact: {constant}"
+    )
+
+
 def cmd_select(args) -> int:
-    """Run primary physical selection with optional gated multi-slice ranker."""
+    """Run primary physical selection with optional gated multi-slice ranking."""
     candidates_path = Path(args.candidates).resolve()
     if not candidates_path.exists():
         print(f"Error: candidates file not found: {candidates_path}", file=sys.stderr)
@@ -529,7 +418,10 @@ def cmd_select(args) -> int:
         gate_artifact = None
         if args.gate_artifact:
             with open(Path(args.gate_artifact).resolve(), encoding="utf-8") as f:
-                gate_artifact = json.load(f)
+                gate_artifact = json.load(
+                    f,
+                    parse_constant=_reject_non_standard_json_constant,
+                )
 
         requested_features = (
             [f.strip() for f in args.features.split(",") if f.strip()]
@@ -549,15 +441,7 @@ def cmd_select(args) -> int:
     except (StandaloneTopoBridgeBlockedError, SingleSliceRankingBlockedError) as e:
         print(f"BLOCKED: {e}", file=sys.stderr)
         return 2
-    except (
-        OSError,
-        json.JSONDecodeError,
-        ValueError,
-        TypeError,
-        KeyError,
-        ArithmeticError,
-        RuntimeError,
-    ) as e:
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
         print(f"ESCALATE: Candidate selection failed: {e}", file=sys.stderr)
         return 1
 
@@ -680,9 +564,7 @@ def make_parser() -> argparse.ArgumentParser:
         help="Path to 3D Stage 4 velocity_field.npz",
     )
     st_p.add_argument(
-        "--provenance",
-        default=None,
-        help="Path to Stage 4 provenance.json sidecar",
+        "--provenance", default=None, help="Path to Stage 4 provenance.json sidecar"
     )
     st_p.add_argument(
         "--artifacts",
@@ -691,16 +573,10 @@ def make_parser() -> argparse.ArgumentParser:
         help="Explicit list of 2D .npz slice artifacts",
     )
     st_p.add_argument(
-        "--output",
-        "-o",
-        required=True,
-        help="Output directory for stack bundle",
+        "--output", "-o", required=True, help="Output directory for stack bundle"
     )
     st_p.add_argument(
-        "--slice-axis",
-        default="z",
-        choices=["x", "y", "z"],
-        dest="slice_axis",
+        "--slice-axis", default="z", choices=["x", "y", "z"], dest="slice_axis"
     )
     st_p.add_argument(
         "--slice-indices",
@@ -716,10 +592,7 @@ def make_parser() -> argparse.ArgumentParser:
         help="Number of evenly spaced interior slices (default: 5)",
     )
     st_p.add_argument(
-        "--solid-threshold",
-        type=float,
-        default=1e-3,
-        dest="solid_threshold",
+        "--solid-threshold", type=float, default=1e-3, dest="solid_threshold"
     )
     st_p.add_argument(
         "--include-axial-scalar",
@@ -728,10 +601,7 @@ def make_parser() -> argparse.ArgumentParser:
         dest="include_axial_scalar",
     )
     st_p.add_argument(
-        "--low-signal-threshold",
-        type=float,
-        default=0.01,
-        dest="low_signal_threshold",
+        "--low-signal-threshold", type=float, default=0.01, dest="low_signal_threshold"
     )
 
     # benchmark subcommand
@@ -768,8 +638,8 @@ def make_parser() -> argparse.ArgumentParser:
     sel_p = sub.add_parser(
         "select",
         help=(
-            "Rank candidates with primary physical baseline and optional "
-            "gated multi-slice secondary ranker"
+            "Rank candidates with primary physical baseline and optional gated "
+            "multi-slice secondary ranker"
         ),
     )
     sel_p.add_argument("candidates", help="Path to candidate JSON file")
@@ -793,9 +663,7 @@ def make_parser() -> argparse.ArgumentParser:
         dest="enable_secondary_topobridge",
     )
     sel_p.add_argument(
-        "--feature-mode",
-        default="primary_physical",
-        dest="feature_mode",
+        "--feature-mode", default="primary_physical", dest="feature_mode"
     )
     sel_p.add_argument(
         "--features",
@@ -823,9 +691,6 @@ def main():
         sys.exit(cmd_benchmark(args))
     elif args.command == "select":
         sys.exit(cmd_select(args))
-    else:
-        parser.print_help()
-        sys.exit(1)
 
 
 if __name__ == "__main__":

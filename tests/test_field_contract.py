@@ -77,20 +77,6 @@ def _make_uniform_field(ny=8, nx=8):
     return u, v, solid_mask
 
 
-def _make_swirl_field(ny=16, nx=16):
-    """Synthetic swirl (circular) flow field, no solid region."""
-    y_idx, x_idx = np.mgrid[:ny, :nx]
-    cy, cx = ny / 2, nx / 2
-    dy = y_idx - cy
-    dx = x_idx - cx
-    # Counterclockwise rotation: u = -dy, v = dx (normalized)
-    mag = np.sqrt(dx**2 + dy**2) + 1e-10
-    u = (-dy / mag).astype(np.float64)
-    v = (dx / mag).astype(np.float64)
-    solid_mask = np.zeros((ny, nx), dtype=np.uint8)
-    return u, v, solid_mask
-
-
 # --- Schema validation tests ---
 
 
@@ -99,7 +85,7 @@ class TestFieldFrameSchemaValidation:
     def test_valid_record_passes(self, tmp_path):
         ny, nx = 8, 8
         u, v, solid_mask = _make_uniform_field(ny, nx)
-        npz_path, _meta_path = _write_npz_and_meta(tmp_path, u, v, solid_mask)
+        npz_path, _ = _write_npz_and_meta(tmp_path, u, v, solid_mask)
         bundle = load_field_bundle(str(npz_path))
         output = field_to_signatures(bundle)
 
@@ -120,7 +106,7 @@ class TestFieldFrameSchemaValidation:
         # Should not raise
         validate_field_frame(record)
 
-    def test_missing_required_key_fails(self, tmp_path):
+    def test_missing_required_key_fails(self):
         record = {
             "schema_version": "1.0.0",
             "bridge_schema_id": "bridge_field_frame",
@@ -183,7 +169,7 @@ class TestFieldFrameSchemaValidation:
         validate_signature_record(record)
 
     def test_invalid_records_raise_validation_error(self):
-        """Invalid field-frame/signature records raise jsonschema.ValidationError."""
+        """Invalid field-frame and signature records raise ValidationError."""
         invalid_field_frame = {
             "schema_version": "1.0.0",
             "bridge_schema_id": "bridge_field_frame",
@@ -280,7 +266,7 @@ class TestFieldFrameSchemaValidation:
             validate_signature_record({})
 
     def test_schema_dir_change_uses_new_schema(self, tmp_path, monkeypatch):
-        """Changing _SCHEMA_DIR uses a new cache key instead of stale validators."""
+        """Changing _SCHEMA_DIR uses a new cache key and avoids stale validators."""
         sig_record = {
             "schema_version": "1.0.0",
             "bridge_schema_id": "bridge_signature_stream",
@@ -296,7 +282,7 @@ class TestFieldFrameSchemaValidation:
         # Populate cache for the default _SCHEMA_DIR
         validate_signature_record(sig_record)
 
-        # Point _SCHEMA_DIR to a temp dir with a stricter schema requiring an extra key
+        # Point _SCHEMA_DIR to a temp dir with a stricter schema requiring a new field
         custom_schema = {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "type": "object",

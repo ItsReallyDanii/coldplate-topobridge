@@ -7,14 +7,14 @@ This module does NOT import coldplate-design-engine internals at runtime.
 All coldplate-engine artifact schemas are reproduced locally via docs/FIELD_CONTRACT.md.
 """
 
-import hashlib
 import json
-import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+from topobridge.io.provenance import compute_file_sha256
 
 # --- Data structures ---
 
@@ -98,7 +98,7 @@ def load_field_bundle(
         raise FileNotFoundError(f"Artifact not found: {artifact_path}")
 
     # Compute file hash BEFORE loading (hash raw bytes)
-    sha256 = _sha256_file(artifact_path)
+    sha256 = compute_file_sha256(artifact_path)
 
     # Load arrays
     data = np.load(str(artifact_path), allow_pickle=False)
@@ -156,15 +156,6 @@ def load_field_bundle(
 
 
 # --- Internal helpers ---
-
-
-def _sha256_file(path: Path) -> str:
-    """Compute SHA-256 hex digest of file contents."""
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def _coerce_float64(arr: np.ndarray, name: str) -> np.ndarray:
@@ -240,21 +231,3 @@ def _load_provenance(
         grid_dy=meta.get("grid_dy"),
         field_frozen_at=meta.get("field_frozen_at"),
     )
-
-
-def get_bridge_git_sha() -> str | None:
-    """Get current git SHA of the bridge repo (not parent repos)."""
-    try:
-        result = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-            cwd=str(Path(__file__).parent.parent.parent.parent),
-        )
-        if result.returncode == 0:
-            return result.stdout.strip()
-    except (subprocess.SubprocessError, OSError):
-        return None
-    return None

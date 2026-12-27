@@ -21,7 +21,11 @@ from topobridge.adapters.stage4_velocity_adapter import (
     load_stage4_field_stack,
     resolve_axial_slice_indices,
 )
-from topobridge.encode.field_to_signature import encode_field_stack
+from topobridge.encode.field_to_signature import (
+    EncoderOutput,
+    encode_field_stack,
+    field_to_signatures,
+)
 from topobridge.ranking import (
     PRIMARY_FEATURES,
     TOPOBRIDGE_STACK_FEATURES,
@@ -261,6 +265,127 @@ class TestMultiSliceStackAggregation:
             30,
         ]
 
+    def test_field_to_signatures_include_records_false_matches_true(self, tmp_path):
+        ny, nx = 16, 16
+        y_idx, x_idx = np.mgrid[:ny, :nx]
+        dx = (x_idx - nx / 2).astype(np.float64)
+        dy = (y_idx - ny / 2).astype(np.float64)
+        mag = np.sqrt(dx**2 + dy**2) + 1e-8
+        u = -dy / mag
+        v = dx / mag
+        solid = np.zeros((ny, nx), dtype=np.uint8)
+        solid[:2, :2] = 1
+        scalar = np.full((ny, nx), 12.5, dtype=np.float64)
+
+        p = _write_2d_slice(tmp_path, "include_records_cmp", u, v, solid, scalar=scalar)
+        bundle = load_field_bundle(str(p))
+
+        out_with = field_to_signatures(bundle, include_records=True)
+        out_without = field_to_signatures(bundle, include_records=False)
+
+        assert len(out_with.records) == ny * nx
+        assert out_without.records == []
+        assert out_without.summary == out_with.summary
+        assert out_without.low_signal_threshold == out_with.low_signal_threshold
+        assert np.array_equal(
+            out_without.theta_field, out_with.theta_field, equal_nan=True
+        )
+        assert np.array_equal(out_without.low_signal_mask, out_with.low_signal_mask)
+        assert np.array_equal(out_without.magnitude_field, out_with.magnitude_field)
+
+    @pytest.mark.parametrize(
+        "scalar_kind",
+        ["none", "zeros", "all_nan"],
+    )
+    def test_transverse_max_ratio_none_edge_cases(self, tmp_path, scalar_kind):
+        ny, nx = 8, 8
+        u = np.ones((ny, nx), dtype=np.float64)
+        v = np.full((ny, nx), 0.5, dtype=np.float64)
+        solid = np.zeros((ny, nx), dtype=np.uint8)
+        if scalar_kind == "none":
+            scalar = None
+        elif scalar_kind == "zeros":
+            scalar = np.zeros((ny, nx), dtype=np.float64)
+        else:
+            scalar = np.full((ny, nx), np.nan, dtype=np.float64)
+
+        p = _write_2d_slice(
+            tmp_path, f"scalar_{scalar_kind}", u, v, solid, scalar=scalar
+        )
+        bundle = load_field_bundle(str(p))
+
+        out_true = field_to_signatures(bundle, include_records=True)
+        out_false = field_to_signatures(bundle, include_records=False)
+        assert out_true.summary["transverse_max_ratio"] is None
+        assert out_false.summary["transverse_max_ratio"] is None
+        assert out_false.summary == out_true.summary
+
+    def test_encode_field_stack_skips_record_hashing_with_identical_output(
+        self, tmp_path, monkeypatch
+    ):
+        import topobridge.encode.field_to_signature as fts
+
+        ny, nx = 16, 16
+        y_idx, x_idx = np.mgrid[:ny, :nx]
+        bundles = []
+        for k in range(3):
+            dx = (x_idx - (nx / 2 + k - 1)).astype(np.float64)
+            dy = (y_idx - ny / 2).astype(np.float64)
+            mag = np.sqrt(dx**2 + dy**2) + 1e-8
+            u = -dy / mag
+            v = dx / mag
+            solid = np.zeros((ny, nx), dtype=np.uint8)
+            scalar = np.full((ny, nx), 10.0 + k, dtype=np.float64)
+            p = _write_2d_slice(
+                tmp_path, f"no_hash_slice_{k}", u, v, solid, scalar=scalar
+            )
+            bundles.append(load_field_bundle(str(p)))
+
+        # Compute reference per-slice summaries with full record generation enabled.
+        ref_summaries = [
+            field_to_signatures(b, include_records=True).summary for b in bundles
+        ]
+
+        hash_calls = 0
+        orig_record_id = fts._deterministic_record_id
+
+        def _counting_record_id(input_sha256: str, i: int, j: int) -> str:
+            nonlocal hash_calls
+            hash_calls += 1
+            return orig_record_id(input_sha256, i, j)
+
+        monkeypatch.setattr(fts, "_deterministic_record_id", _counting_record_id)
+
+        out = encode_field_stack(bundles, slice_indices=[10, 20, 30], slice_axis="z")
+
+        assert hash_calls == 0
+        assert len(out.slice_outputs) == len(bundles)
+        for enc, ref_summary in zip(out.slice_outputs, ref_summaries, strict=True):
+            assert isinstance(enc, EncoderOutput)
+            assert enc.records == []
+            assert enc.summary == ref_summary
+
+        # Verify stack_sha256 and summary are bit-identical to full-record encoding.
+        orig_fts = fts.field_to_signatures
+
+        def _force_records_fts(
+            bundle,
+            low_signal_threshold_fraction=fts._DEFAULT_LOW_SIGNAL_FRACTION,
+            include_records=True,
+        ):
+            return orig_fts(
+                bundle,
+                low_signal_threshold_fraction=low_signal_threshold_fraction,
+                include_records=True,
+            )
+
+        monkeypatch.setattr(fts, "field_to_signatures", _force_records_fts)
+        expected_out = encode_field_stack(
+            bundles, slice_indices=[10, 20, 30], slice_axis="z"
+        )
+        assert out.stack_sha256 == expected_out.stack_sha256
+        assert out.summary == expected_out.summary
+
     def test_stage4_stack_loads_npz_hashes_and_parses_provenance_once(
         self, tmp_path, monkeypatch
     ):
@@ -290,33 +415,35 @@ class TestMultiSliceStackAggregation:
         )
 
         orig_np_load = stage4_velocity_adapter.np.load
-        orig_sha256 = stage4_velocity_adapter._sha256_file
+        orig_sha256 = stage4_velocity_adapter.compute_file_sha256
         orig_json_load = stage4_velocity_adapter.json.load
 
-        opened_handles = []
-        counts = {"np_load": 0, "sha256": 0, "json_load": 0}
-
-        def _counting_np_load(*args, **kwargs):
-            counts["np_load"] += 1
-            handle = orig_np_load(*args, **kwargs)
-            opened_handles.append(handle)
-            return handle
-
-        def _counting_sha256(*args, **kwargs):
-            counts["sha256"] += 1
-            return orig_sha256(*args, **kwargs)
-
-        def _counting_json_load(*args, **kwargs):
-            counts["json_load"] += 1
-            return orig_json_load(*args, **kwargs)
-
         for axis, indices in (("x", [1, 3, 6]), ("y", [1, 4, 8]), ("z", [1, 5, 10])):
-            opened_handles.clear()
-            counts.update({"np_load": 0, "sha256": 0, "json_load": 0})
+            opened_handles = []
+            counts = {"np_load": 0, "sha256": 0, "json_load": 0}
+
+            def _counting_np_load(
+                *args,
+                _counts=counts,
+                _opened_handles=opened_handles,
+                **kwargs,
+            ):
+                _counts["np_load"] += 1
+                handle = orig_np_load(*args, **kwargs)
+                _opened_handles.append(handle)
+                return handle
+
+            def _counting_sha256(*args, _counts=counts, **kwargs):
+                _counts["sha256"] += 1
+                return orig_sha256(*args, **kwargs)
+
+            def _counting_json_load(*args, _counts=counts, **kwargs):
+                _counts["json_load"] += 1
+                return orig_json_load(*args, **kwargs)
 
             monkeypatch.setattr(stage4_velocity_adapter.np, "load", _counting_np_load)
             monkeypatch.setattr(
-                stage4_velocity_adapter, "_sha256_file", _counting_sha256
+                stage4_velocity_adapter, "compute_file_sha256", _counting_sha256
             )
             monkeypatch.setattr(
                 stage4_velocity_adapter.json, "load", _counting_json_load
@@ -336,7 +463,9 @@ class TestMultiSliceStackAggregation:
 
             # Restore originals before comparing against single-slice loader
             monkeypatch.setattr(stage4_velocity_adapter.np, "load", orig_np_load)
-            monkeypatch.setattr(stage4_velocity_adapter, "_sha256_file", orig_sha256)
+            monkeypatch.setattr(
+                stage4_velocity_adapter, "compute_file_sha256", orig_sha256
+            )
             monkeypatch.setattr(stage4_velocity_adapter.json, "load", orig_json_load)
 
             for sidx, bundle in zip(indices, stack_bundles, strict=True):
@@ -673,6 +802,162 @@ class TestLOFOBenchmarkAndPromotionGate:
         assert gv["secondary_ranking_enabled"] is True
         assert gv["promotion_status"] == "PROMOTION_ALLOWED"
 
+    @staticmethod
+    def _valid_gate_verdict() -> dict[str, Any]:
+        return {
+            "verdict": "PASS",
+            "gate_passed": True,
+            "promotion_status": "PROMOTION_ALLOWED",
+            "secondary_ranking_enabled": True,
+            "solver_fidelity": "navier_stokes_cht",
+            "w_without_minus_with_vs_baseline_3f_k": 1.2,
+            "w_without_minus_with_vs_wetted_area_k": 0.8,
+            "spearman_rho_delta_vs_baseline_3f": 0.15,
+            "worst_family_regression_vs_baseline_3f_k": 0.0,
+            "worst_family_regression_vs_wetted_area_k": 0.0,
+            "tpms_slice_snr": {"theta_std_snr": 2.5, "grad_mean_snr": 2.1},
+        }
+
+    def test_verify_gate_artifact_accepts_valid_allowlisted_verdict(self):
+        ok, reasons = verify_gate_artifact(self._valid_gate_verdict())
+        assert ok is True
+        assert reasons == []
+
+    @pytest.mark.parametrize(
+        "bad_value",
+        [
+            "NaN",
+            float("nan"),
+            "inf",
+            "-inf",
+            float("inf"),
+            float("-inf"),
+            True,
+            False,
+            "not-a-number",
+            {"nested": 1.0},
+            [1.0],
+        ],
+    )
+    @pytest.mark.parametrize(
+        "field_name",
+        [
+            "w_without_minus_with_vs_baseline_3f_k",
+            "w_without_minus_with_vs_wetted_area_k",
+            "spearman_rho_delta_vs_baseline_3f",
+            "worst_family_regression_vs_baseline_3f_k",
+            "worst_family_regression_vs_wetted_area_k",
+        ],
+    )
+    def test_verify_gate_artifact_rejects_non_finite_and_invalid_numeric_fields(
+        self, field_name, bad_value
+    ):
+        artifact = self._valid_gate_verdict()
+        artifact[field_name] = bad_value
+        ok, reasons = verify_gate_artifact(artifact)
+        assert ok is False
+        assert len(reasons) >= 1
+
+    @pytest.mark.parametrize(
+        "bad_snr",
+        [
+            "NaN",
+            float("nan"),
+            "inf",
+            "-inf",
+            float("inf"),
+            float("-inf"),
+            True,
+            False,
+            "high",
+            [2.0],
+        ],
+    )
+    @pytest.mark.parametrize("snr_key", ["theta_std_snr", "grad_mean_snr"])
+    def test_verify_gate_artifact_rejects_non_finite_and_invalid_snr_values(
+        self, snr_key, bad_snr
+    ):
+        artifact = self._valid_gate_verdict()
+        artifact["tpms_slice_snr"][snr_key] = bad_snr
+        ok, reasons = verify_gate_artifact(artifact)
+        assert ok is False
+        assert any("SNR" in r for r in reasons)
+
+    @pytest.mark.parametrize(
+        "bad_snr_container",
+        [None, "high", 2.5, [2.5, 2.5], True],
+    )
+    def test_verify_gate_artifact_rejects_non_dict_tpms_slice_snr(
+        self, bad_snr_container
+    ):
+        artifact = self._valid_gate_verdict()
+        artifact["tpms_slice_snr"] = bad_snr_container
+        ok, reasons = verify_gate_artifact(artifact)
+        assert ok is False
+        assert any("SNR" in r for r in reasons)
+
+    @pytest.mark.parametrize("bad_artifact", ["PASS", 123, [1, 2], True])
+    def test_verify_gate_artifact_rejects_non_dict_gate_artifact(self, bad_artifact):
+        ok, reasons = verify_gate_artifact(bad_artifact)
+        assert ok is False
+        assert reasons == ["Invalid gate artifact structure."]
+
+    def test_verify_gate_artifact_rejects_negative_regression_values(self):
+        for field_name in (
+            "worst_family_regression_vs_baseline_3f_k",
+            "worst_family_regression_vs_wetted_area_k",
+        ):
+            artifact = self._valid_gate_verdict()
+            artifact[field_name] = -0.5
+            ok, reasons = verify_gate_artifact(artifact)
+            assert ok is False
+            assert any("regression" in r.lower() for r in reasons)
+
+    def test_verify_gate_artifact_enforces_status_flag_allowlists(self):
+        # Omitted promotion_status
+        no_promo = self._valid_gate_verdict()
+        del no_promo["promotion_status"]
+        ok, reasons = verify_gate_artifact(no_promo)
+        assert ok is False
+        assert any("promotion_status" in r for r in reasons)
+
+        # Unexpected promotion_status
+        bad_promo = self._valid_gate_verdict()
+        bad_promo["promotion_status"] = "UNKNOWN"
+        ok, reasons = verify_gate_artifact(bad_promo)
+        assert ok is False
+        assert any("promotion_status" in r for r in reasons)
+
+        # Omitted secondary_ranking_enabled
+        no_sec = self._valid_gate_verdict()
+        del no_sec["secondary_ranking_enabled"]
+        ok, reasons = verify_gate_artifact(no_sec)
+        assert ok is False
+        assert any("secondary_ranking_enabled" in r for r in reasons)
+
+        # Non-boolean truthy secondary_ranking_enabled
+        truthy_sec = self._valid_gate_verdict()
+        truthy_sec["secondary_ranking_enabled"] = "true"
+        ok, reasons = verify_gate_artifact(truthy_sec)
+        assert ok is False
+        assert any("secondary_ranking_enabled" in r for r in reasons)
+
+    def test_verify_gate_artifact_rejects_all_nan_bypass_payload(self):
+        crafted = {
+            "verdict": "PASS",
+            "gate_passed": True,
+            "solver_fidelity": "navier_stokes_cht",
+            "w_without_minus_with_vs_baseline_3f_k": "NaN",
+            "w_without_minus_with_vs_wetted_area_k": "NaN",
+            "spearman_rho_delta_vs_baseline_3f": "NaN",
+            "worst_family_regression_vs_baseline_3f_k": "NaN",
+            "worst_family_regression_vs_wetted_area_k": "NaN",
+            "tpms_slice_snr": {"theta_std_snr": "NaN", "grad_mean_snr": "NaN"},
+        }
+        ok, reasons = verify_gate_artifact(crafted)
+        assert ok is False
+        assert len(reasons) >= 8
+
 
 class TestCLISubcommands:
     def _run_cli(self, *args: str) -> subprocess.CompletedProcess:
@@ -773,3 +1058,84 @@ class TestCLISubcommands:
         )
         assert r_block_single.returncode == 2
         assert "BLOCKED" in r_block_single.stderr
+
+    def test_cli_select_rejects_nan_string_and_bare_json_constants_in_gate_artifact(
+        self, tmp_path
+    ):
+        candidates = _make_synthetic_lofo_dataset(tb_helpful=True, high_tpms_snr=True)
+        cand_path = tmp_path / "candidates.json"
+        train_path = tmp_path / "training_candidates.json"
+        cand_path.write_text(
+            json.dumps({"candidates": candidates[:4]}), encoding="utf-8"
+        )
+        train_path.write_text(
+            json.dumps({"candidates": candidates[4:]}), encoding="utf-8"
+        )
+
+        # 1. Valid JSON containing string "NaN" and omitted allowlist flags must keep
+        # secondary ranking disabled.
+        gate_nan_str = tmp_path / "gate_nan_str.json"
+        gate_nan_str.write_text(
+            json.dumps(
+                {
+                    "verdict": "PASS",
+                    "gate_passed": True,
+                    "solver_fidelity": "navier_stokes_cht",
+                    "w_without_minus_with_vs_baseline_3f_k": "NaN",
+                    "w_without_minus_with_vs_wetted_area_k": "NaN",
+                    "spearman_rho_delta_vs_baseline_3f": "NaN",
+                    "worst_family_regression_vs_baseline_3f_k": "NaN",
+                    "worst_family_regression_vs_wetted_area_k": "NaN",
+                    "tpms_slice_snr": {"theta_std_snr": "NaN", "grad_mean_snr": "NaN"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        out_path = tmp_path / "selection_nan_str.json"
+        r_str = self._run_cli(
+            "select",
+            str(cand_path),
+            "--training-candidates",
+            str(train_path),
+            "--gate-artifact",
+            str(gate_nan_str),
+            "--enable-secondary-topobridge",
+            "--output",
+            str(out_path),
+        )
+        assert r_str.returncode == 0, r_str.stderr
+        sel = json.loads(out_path.read_text(encoding="utf-8"))
+        assert sel["secondary_topobridge_applied"] is False
+        assert len(sel["secondary_disabled_reasons"]) >= 1
+
+        # 2. Non-standard JSON bare NaN / Infinity / -Infinity constants must be
+        # rejected at parse time.
+        for constant in ("NaN", "Infinity", "-Infinity"):
+            gate_bare = tmp_path / f"gate_bare_{constant}.json"
+            gate_bare.write_text(
+                "{\n"
+                '  "verdict": "PASS",\n'
+                '  "gate_passed": true,\n'
+                '  "promotion_status": "PROMOTION_ALLOWED",\n'
+                '  "secondary_ranking_enabled": true,\n'
+                '  "solver_fidelity": "navier_stokes_cht",\n'
+                f'  "w_without_minus_with_vs_baseline_3f_k": {constant},\n'
+                '  "w_without_minus_with_vs_wetted_area_k": 0.5,\n'
+                '  "spearman_rho_delta_vs_baseline_3f": 0.1,\n'
+                '  "worst_family_regression_vs_baseline_3f_k": 0.0,\n'
+                '  "worst_family_regression_vs_wetted_area_k": 0.0,\n'
+                '  "tpms_slice_snr": {"theta_std_snr": 2.0, "grad_mean_snr": 2.0}\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            r_bare = self._run_cli(
+                "select",
+                str(cand_path),
+                "--training-candidates",
+                str(train_path),
+                "--gate-artifact",
+                str(gate_bare),
+                "--enable-secondary-topobridge",
+            )
+            assert r_bare.returncode == 1
+            assert "Non-standard JSON constant" in r_bare.stderr
