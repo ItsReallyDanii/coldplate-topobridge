@@ -9,7 +9,7 @@ import math
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 import numpy as np
 import pytest
@@ -81,7 +81,7 @@ def _make_synthetic_lofo_dataset(
     tb_helpful: bool = True,
     high_tpms_snr: bool = True,
     include_tb: bool = True,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Build a deterministic 4-family x 4-candidate = 16-candidate dataset.
 
     When `tb_helpful=True`, hotspot_temp_k depends on wetted_area_cm2, porosity,
@@ -95,7 +95,7 @@ def _make_synthetic_lofo_dataset(
         ("diamond_tpms", True, 2.0),
         ("gyroid_tpms", True, 3.0),
     ]
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     for fam_name, is_tpms, fam_offset in families:
         # 4 candidates per family: c2 looks best on geometry/hydraulics alone
         # (highest wetted_area, highest porosity, lowest log10_r_h), while c1 has
@@ -116,7 +116,7 @@ def _make_synthetic_lofo_dataset(
                 # Purely geometric temperature (TopoBridge adds pure noise)
                 hotspot_temp = base_temp + (0.2 if idx % 2 == 0 else -0.2)
 
-            row: Dict[str, Any] = {
+            row: dict[str, Any] = {
                 "candidate_id": f"{fam_name}_c{idx}",
                 "family": fam_name,
                 "is_tpms": is_tpms,
@@ -534,6 +534,46 @@ class TestLOFOBenchmarkAndPromotionGate:
     def test_spearman_rho_known_values(self):
         assert spearman_rho([1, 2, 3, 4], [10, 20, 30, 40]) == pytest.approx(1.0)
         assert spearman_rho([1, 2, 3, 4], [40, 30, 20, 10]) == pytest.approx(-1.0)
+
+    def test_exploratory_darcy_always_blocked_with_promotion_blocked_status(self):
+        candidates = _make_synthetic_lofo_dataset(tb_helpful=True, high_tpms_snr=True)
+        report = run_lofo_benchmark(candidates, solver_fidelity="EXPLORATORY_DARCY")
+        gv = report["gate_verdict"]
+
+        assert gv["verdict"] == "FAIL"
+        assert gv["gate_passed"] is False
+        assert gv["secondary_ranking_enabled"] is False
+        assert gv["tpms_angle_descriptors_enabled"] is False
+        assert gv["promotion_status"] == "PROMOTION_BLOCKED"
+        assert gv["checks"]["solver_fidelity_is_navier_stokes_cht"] is False
+
+    def test_tpms_snr_at_or_below_threshold_returns_promotion_blocked(self):
+        candidates = _make_synthetic_lofo_dataset(tb_helpful=True, high_tpms_snr=True)
+        # Boundary SNR == 1.0 and empirical Darcy SNR == 0.364 must both fail
+        for snr_payload in (
+            {"theta_std_snr": 1.0, "grad_mean_snr": 2.5},
+            {"theta_std_snr": 0.364, "grad_mean_snr": 1.8},
+            {"theta_std_snr": float("nan"), "grad_mean_snr": 2.0},
+        ):
+            report = run_lofo_benchmark(
+                candidates,
+                solver_fidelity="navier_stokes_cht",
+                tpms_slice_snr=snr_payload,
+            )
+            gv = report["gate_verdict"]
+            assert gv["verdict"] == "FAIL"
+            assert gv["gate_passed"] is False
+            assert gv["secondary_ranking_enabled"] is False
+            assert gv["promotion_status"] == "PROMOTION_BLOCKED"
+            assert gv["checks"]["tpms_slice_snr_exceeds_1"] is False
+
+    def test_passing_navier_stokes_cht_sets_promotion_allowed(self):
+        candidates = _make_synthetic_lofo_dataset(tb_helpful=True, high_tpms_snr=True)
+        report = run_lofo_benchmark(candidates, solver_fidelity="navier_stokes_cht")
+        gv = report["gate_verdict"]
+        assert gv["verdict"] == "PASS"
+        assert gv["secondary_ranking_enabled"] is True
+        assert gv["promotion_status"] == "PROMOTION_ALLOWED"
 
 
 class TestCLISubcommands:

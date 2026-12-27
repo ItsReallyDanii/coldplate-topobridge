@@ -14,16 +14,15 @@ import argparse
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List
 
 
-def _load_json(path: Path) -> Dict:
+def _load_json(path: Path) -> dict:
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
 
 
-def _load_jsonl(path: Path) -> List[Dict]:
-    entries: List[Dict] = []
+def _load_jsonl(path: Path) -> list[dict]:
+    entries: list[dict] = []
     with open(path, "r", encoding="utf-8") as f:
         for idx, line in enumerate(f, start=1):
             line = line.strip()
@@ -36,12 +35,12 @@ def _load_jsonl(path: Path) -> List[Dict]:
     return entries
 
 
-def _validate_enum(value: str, allowed: List[str], field: str) -> None:
+def _validate_enum(value: str, allowed: list[str], field: str) -> None:
     if value not in allowed:
         raise ValueError(f"Invalid {field}: '{value}'. Allowed: {allowed}")
 
 
-def _validate_entry(entry: Dict, schema: Dict) -> None:
+def _validate_entry(entry: dict, schema: dict) -> None:
     required = set(schema.get("required", []))
     props = schema.get("properties", {})
 

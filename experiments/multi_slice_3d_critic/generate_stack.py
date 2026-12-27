@@ -13,9 +13,9 @@ import io
 import json
 import subprocess
 import zipfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterable, List
 
 import numpy as np
 
@@ -42,7 +42,7 @@ class PerturbationConfig:
     amplitude_fraction: float = 0.0
     phase_seed: int = 0
 
-    def to_dict(self) -> Dict[str, object]:
+    def to_dict(self) -> dict[str, object]:
         note = (
             "No perturbation applied."
             if self.mode == "none" or self.amplitude_fraction == 0.0
@@ -79,7 +79,7 @@ class StackArtifact:
     description: str
     physics_note: str
     manifest_path: Path
-    slice_artifacts: List[SliceArtifact]
+    slice_artifacts: list[SliceArtifact]
 
 
 def generate_cases(
@@ -87,8 +87,8 @@ def generate_cases(
     nx: int = DEFAULT_NX,
     ny: int = DEFAULT_NY,
     n_slices: int = DEFAULT_N_SLICES,
-    perturbation_config: PerturbationConfig | Dict[str, object] | None = None,
-) -> List[StackArtifact]:
+    perturbation_config: PerturbationConfig | dict[str, object] | None = None,
+) -> list[StackArtifact]:
     """Write all multi-slice sandbox cases to ``output_root / fields``."""
     output_root = Path(output_root)
     fields_dir = output_root / "fields"
@@ -118,12 +118,12 @@ def generate_cases(
     ]
 
     git_sha = _get_repo_git_sha(output_root)
-    artifacts: List[StackArtifact] = []
+    artifacts: list[StackArtifact] = []
 
     for case_def in case_defs:
         case_dir = fields_dir / case_def["case_id"]
         case_dir.mkdir(parents=True, exist_ok=True)
-        slice_artifacts: List[SliceArtifact] = []
+        slice_artifacts: list[SliceArtifact] = []
 
         for slice_def in case_def["slices"]:
             slice_id = str(slice_def["slice_id"])
@@ -191,7 +191,7 @@ def _build_straight_stack_case(
     ny: int,
     z_positions: np.ndarray,
     perturbation: PerturbationConfig,
-) -> Dict[str, object]:
+) -> dict[str, object]:
     x, _, _, y2d = _make_cell_centered_grid(nx=nx, ny=ny)
     height = np.full(nx, STRAIGHT_CHANNEL_HEIGHT, dtype=np.float64)
     base_u, base_v, base_solid_mask = _variable_height_channel_streamfunction(
@@ -218,7 +218,7 @@ def _build_straight_stack_case(
             slice_id: str,
             slice_index: int = slice_index,
             z_position: float = float(z_position),
-        ) -> Dict[str, object]:
+        ) -> dict[str, object]:
             return _base_meta(
                 case_id="straight_stack",
                 geometry_case="stacked_straight_channel",
@@ -283,7 +283,7 @@ def _build_obstruction_stack_case(
     ny: int,
     z_positions: np.ndarray,
     perturbation: PerturbationConfig,
-) -> Dict[str, object]:
+) -> dict[str, object]:
     slices = []
     for slice_index, z_position in enumerate(z_positions):
         phase = float(z_position)
@@ -322,7 +322,7 @@ def _build_obstruction_stack_case(
             obstacle_radius: float = obstacle_radius,
             wake_strength: float = wake_strength,
             gap_boost: float = gap_boost,
-        ) -> Dict[str, object]:
+        ) -> dict[str, object]:
             return _base_meta(
                 case_id="obstruction_stack",
                 geometry_case="stacked_offset_obstruction_channel",
@@ -393,7 +393,7 @@ def _build_constriction_stack_case(
     ny: int,
     z_positions: np.ndarray,
     perturbation: PerturbationConfig,
-) -> Dict[str, object]:
+) -> dict[str, object]:
     x, _, _, y2d = _make_cell_centered_grid(nx=nx, ny=ny)
     slices = []
     for slice_index, z_position in enumerate(z_positions):
@@ -427,7 +427,7 @@ def _build_constriction_stack_case(
             throat_depth: float = throat_depth,
             throat_sigma: float = throat_sigma,
             throat_center: float = throat_center,
-        ) -> Dict[str, object]:
+        ) -> dict[str, object]:
             return _base_meta(
                 case_id="constriction_stack",
                 geometry_case="stacked_breathing_constriction_channel",
@@ -593,7 +593,7 @@ def _make_z_positions(n_slices: int) -> np.ndarray:
 
 
 def _normalize_perturbation_config(
-    perturbation_config: PerturbationConfig | Dict[str, object] | None,
+    perturbation_config: PerturbationConfig | dict[str, object] | None,
 ) -> PerturbationConfig:
     if perturbation_config is None:
         return PerturbationConfig()
@@ -681,9 +681,9 @@ def _base_meta(
     slice_index: int,
     z_position: float,
     slice_generation_rule: str,
-    geometry_parameters: Dict[str, object] | None = None,
+    geometry_parameters: dict[str, object] | None = None,
     perturbation: PerturbationConfig | None = None,
-) -> Dict[str, object]:
+) -> dict[str, object]:
     perturbation_payload = _normalize_perturbation_config(perturbation).to_dict()
     return {
         "schema_version": "1.0.0",
@@ -743,13 +743,13 @@ def _base_meta(
 
 
 def _build_case_manifest(
-    case_def: Dict[str, object],
-    slice_artifacts: List[SliceArtifact],
+    case_def: dict[str, object],
+    slice_artifacts: list[SliceArtifact],
     git_sha: str | None,
     nx: int,
     ny: int,
     perturbation: PerturbationConfig | None,
-) -> Dict[str, object]:
+) -> dict[str, object]:
     return {
         "schema_version": "1.0.0",
         "experiment_label": EXPERIMENT_LABEL,
@@ -792,7 +792,7 @@ def _build_case_manifest(
     }
 
 
-def _write_deterministic_npz(path: Path, arrays: Dict[str, np.ndarray]) -> None:
+def _write_deterministic_npz(path: Path, arrays: dict[str, np.ndarray]) -> None:
     with zipfile.ZipFile(path, mode="w", compression=zipfile.ZIP_STORED) as archive:
         for key in sorted(arrays.keys()):
             buffer = io.BytesIO()
@@ -803,7 +803,7 @@ def _write_deterministic_npz(path: Path, arrays: Dict[str, np.ndarray]) -> None:
             archive.writestr(info, buffer.getvalue())
 
 
-def _write_json(path: Path, payload: Dict[str, object]) -> None:
+def _write_json(path: Path, payload: dict[str, object]) -> None:
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         json.dump(payload, handle, indent=2, sort_keys=True)
         handle.write("\n")
@@ -827,7 +827,7 @@ def _get_repo_git_sha(output_root: Path) -> str | None:
     return None
 
 
-def _format_rows(artifacts: Iterable[StackArtifact]) -> List[str]:
+def _format_rows(artifacts: Iterable[StackArtifact]) -> list[str]:
     rows = []
     for artifact in artifacts:
         rows.append(

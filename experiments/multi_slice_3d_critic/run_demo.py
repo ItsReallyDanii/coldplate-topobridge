@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from typing import Dict, List
 
 from extract_descriptors import DEFAULT_LOW_SIGNAL_THRESHOLD, extract_case
 from generate_stack import (
@@ -25,8 +24,8 @@ def run_demo(
     ny: int = DEFAULT_NY,
     n_slices: int = DEFAULT_N_SLICES,
     low_signal_threshold: float = DEFAULT_LOW_SIGNAL_THRESHOLD,
-    perturbation_config: PerturbationConfig | Dict[str, object] | None = None,
-) -> Dict[str, object]:
+    perturbation_config: PerturbationConfig | dict[str, object] | None = None,
+) -> dict[str, object]:
     """Generate stacks, extract descriptors, and assemble a bounded critic summary."""
     output_root = Path(output_root).resolve()
     output_root.mkdir(parents=True, exist_ok=True)
@@ -42,7 +41,7 @@ def run_demo(
     results_root = output_root / "results"
     results_root.mkdir(exist_ok=True)
 
-    case_results: List[Dict[str, object]] = []
+    case_results: list[dict[str, object]] = []
     for artifact in generated:
         case_output_dir = results_root / artifact.case_id
         case_results.append(
@@ -71,9 +70,9 @@ def run_demo(
 
 
 def _build_critic_summary(
-    case_results: List[Dict[str, object]],
-    experimental_controls: Dict[str, object],
-) -> Dict[str, object]:
+    case_results: list[dict[str, object]],
+    experimental_controls: dict[str, object],
+) -> dict[str, object]:
     ranked = sorted(
         case_results,
         key=lambda item: item["case_summary"]["stack_descriptor_stats"]["stack_complexity_index"],
@@ -150,7 +149,7 @@ def _build_critic_summary(
     }
 
 
-def _render_cli_summary(critic_summary: Dict[str, object]) -> List[str]:
+def _render_cli_summary(critic_summary: dict[str, object]) -> list[str]:
     rows = [EXPERIMENT_LABEL]
     for item in critic_summary["case_summaries"]:
         rows.append(
@@ -171,7 +170,7 @@ def _render_cli_summary(critic_summary: Dict[str, object]) -> List[str]:
     return rows
 
 
-def _case_observation(item: Dict[str, object], role: str) -> str:
+def _case_observation(item: dict[str, object], role: str) -> str:
     case_id = item["case_id"]
     if case_id == "straight_stack":
         detail = "an identical per-slice analytic baseline with near-zero directional spread"
