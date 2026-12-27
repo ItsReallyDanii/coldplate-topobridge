@@ -256,9 +256,9 @@ def _load_schema(schema_name: str) -> dict:
 
 
 @cache
-def _build_validator(schema_path: Path) -> tuple[Any, bool]:
-    """Load, meta-validate, and compile a JSON schema validator once per schema path."""
-    schema_name = schema_path.name.removesuffix(".schema.json")
+def _build_validator(schema_dir: Path | str, schema_name: str) -> tuple[Any, bool]:
+    """Load and compile a JSON schema validator once per (schema_dir, schema_name)."""
+    del schema_dir
     schema = _load_schema(schema_name)
     validator_cls = jsonschema.validators.validator_for(schema)
     validator_cls.check_schema(schema)
@@ -271,8 +271,7 @@ def _build_validator(schema_path: Path) -> tuple[Any, bool]:
 
 def _get_validator_entry(schema_name: str) -> tuple[Any, bool]:
     """Return cached (validator, is_canonical_sig) for the named bridge schema."""
-    schema_path = Path(_SCHEMA_DIR) / f"{schema_name}.schema.json"
-    return _build_validator(schema_path)
+    return _build_validator(_SCHEMA_DIR, schema_name)
 
 
 def _get_validator(schema_name: str) -> Any:
