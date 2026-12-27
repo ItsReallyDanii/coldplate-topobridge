@@ -27,7 +27,9 @@ except ImportError:
 from topobridge.adapters.coldplate_field_loader import load_field_bundle
 from topobridge.encode.field_to_signature import field_to_signatures
 from topobridge.io import schema_validate
+from topobridge.io.bundle_writer import write_artifact_bundle
 from topobridge.io.schema_validate import (
+    validate_bundle_dir,
     validate_field_frame,
     validate_signature_record,
 )
@@ -297,6 +299,189 @@ class TestFieldFrameSchemaValidation:
         with pytest.raises(jsonschema.ValidationError):
             validate_signature_record(sig_record)
         assert validate_signature_record({"custom_required_key": "ok"}) is None
+
+    def test_signature_fast_path_parity_with_draft202012(self):
+        """Fast path matches Draft202012Validator across valid and invalid records."""
+        canonical_schema = schema_validate._load_schema("bridge_signature_stream")
+        assert schema_validate._is_canonical_signature_schema(canonical_schema) is True
+        ref_validator = jsonschema.Draft202012Validator(canonical_schema)
+
+        base_record = {
+            "schema_version": "1.0.0",
+            "bridge_schema_id": "bridge_signature_stream",
+            "record_id": "abcdef0123456789",
+            "i": 0,
+            "j": 3,
+            "is_solid": False,
+            "is_low_signal": False,
+            "theta_bridge": 0.75,
+            "magnitude": 1.25,
+        }
+
+        valid_cases = [
+            dict(base_record),
+            {**base_record, "scalar": None},
+            {**base_record, "scalar": 2.5},
+            {**base_record, "scalar": 0},
+            {**base_record, "scalar": -4.25},
+            {
+                **base_record,
+                "is_solid": True,
+                "theta_bridge": None,
+                "magnitude": 0.0,
+            },
+            {**base_record, "theta_bridge": 0, "magnitude": 0},
+        ]
+
+        for rec in valid_cases:
+            assert ref_validator.is_valid(rec) is True
+            assert schema_validate._is_valid_canonical_signature_record(rec) is True
+            assert validate_signature_record(rec) is None
+
+        invalid_cases = [
+            [],
+            "not-a-dict",
+            None,
+            {k: v for k, v in base_record.items() if k != "magnitude"},
+            {
+                **{k: v for k, v in base_record.items() if k != "magnitude"},
+                "scalar": 1.0,
+            },
+            {**base_record, "extra": 1},
+            {**base_record, "scalar": 1.0, "extra": 1},
+            {**base_record, "schema_version": "2.0.0"},
+            {**base_record, "bridge_schema_id": "other_schema"},
+            {**base_record, "record_id": 123},
+            {**base_record, "i": True},
+            {**base_record, "j": False},
+            {**base_record, "i": -1},
+            {**base_record, "j": -2},
+            {**base_record, "i": 1.5},
+            {**base_record, "is_solid": 1},
+            {**base_record, "is_low_signal": 0},
+            {**base_record, "theta_bridge": True},
+            {**base_record, "theta_bridge": "0.5"},
+            {**base_record, "magnitude": False},
+            {**base_record, "magnitude": -0.01},
+            {**base_record, "magnitude": None},
+            {**base_record, "scalar": True},
+            {**base_record, "scalar": "bad"},
+        ]
+
+        for rec in invalid_cases:
+            assert ref_validator.is_valid(rec) is False
+            assert schema_validate._is_valid_canonical_signature_record(rec) is False
+            with pytest.raises(jsonschema.ValidationError) as expected_exc:
+                ref_validator.validate(rec)
+            with pytest.raises(jsonschema.ValidationError) as actual_exc:
+                validate_signature_record(rec)
+            assert actual_exc.value.message == expected_exc.value.message
+            assert actual_exc.value.validator == expected_exc.value.validator
+
+        # NaN and Inf must bypass the fast path and fall back to jsonschema
+        for field in ("theta_bridge", "magnitude", "scalar"):
+            for non_finite in (float("nan"), float("inf"), float("-inf")):
+                rec = {**base_record, field: non_finite}
+                assert (
+                    schema_validate._is_valid_canonical_signature_record(rec) is False
+                )
+
+    def test_canonical_valid_records_skip_jsonschema_validate(
+        self, tmp_path, monkeypatch
+    ):
+        """Canonical valid records bypass validator.validate in both paths."""
+        ny, nx = 4, 4
+        u, v, solid_mask = _make_uniform_field(ny, nx)
+        npz_path, _ = _write_npz_and_meta(tmp_path, u, v, solid_mask)
+        bundle = load_field_bundle(str(npz_path))
+        output = field_to_signatures(bundle)
+        out_dir = tmp_path / "bundle_out"
+        write_artifact_bundle(out_dir, bundle, output)
+
+        schema_validate._build_validator.cache_clear()
+        sig_validator, use_fast_path = schema_validate._get_validator_entry(
+            "bridge_signature_stream"
+        )
+        assert use_fast_path is True
+
+        validate_calls = 0
+        validator_cls = type(sig_validator)
+        original_validate = validator_cls.validate
+
+        def spy_validate(self, instance, *args, **kwargs):
+            nonlocal validate_calls
+            if self is sig_validator:
+                validate_calls += 1
+            return original_validate(self, instance, *args, **kwargs)
+
+        monkeypatch.setattr(validator_cls, "validate", spy_validate)
+
+        # Single-record valid call should skip jsonschema.validate
+        validate_signature_record(output.records[0].to_dict())
+        assert validate_calls == 0
+
+        # Full bundle validation should skip jsonschema.validate for all valid lines
+        results = validate_bundle_dir(out_dir)
+        assert results["valid"] is True
+        assert validate_calls == 0
+
+        # Invalid record must fall back to jsonschema.validate
+        bad_record = {**output.records[0].to_dict(), "magnitude": -1.0}
+        with pytest.raises(jsonschema.ValidationError):
+            validate_signature_record(bad_record)
+        assert validate_calls == 1
+
+    def test_custom_schema_disables_fast_path_and_uses_jsonschema(
+        self, tmp_path, monkeypatch
+    ):
+        """Any modified schema under _SCHEMA_DIR disables the fast path."""
+        canonical = schema_validate._load_schema("bridge_signature_stream")
+
+        # Subtle modification: add a maximum constraint to magnitude
+        modified = json.loads(json.dumps(canonical))
+        modified["properties"]["magnitude"]["maximum"] = 0.5
+        assert schema_validate._is_canonical_signature_schema(modified) is False
+
+        (tmp_path / "bridge_signature_stream.schema.json").write_text(
+            json.dumps(modified), encoding="utf-8"
+        )
+        monkeypatch.setattr(schema_validate, "_SCHEMA_DIR", tmp_path)
+
+        sig_validator, use_fast_path = schema_validate._get_validator_entry(
+            "bridge_signature_stream"
+        )
+        assert use_fast_path is False
+
+        validate_calls = 0
+        validator_cls = type(sig_validator)
+        original_validate = validator_cls.validate
+
+        def spy_validate(self, instance, *args, **kwargs):
+            nonlocal validate_calls
+            if self is sig_validator:
+                validate_calls += 1
+            return original_validate(self, instance, *args, **kwargs)
+
+        monkeypatch.setattr(validator_cls, "validate", spy_validate)
+
+        valid_under_modified = {
+            "schema_version": "1.0.0",
+            "bridge_schema_id": "bridge_signature_stream",
+            "record_id": "abcdef0123456789",
+            "i": 0,
+            "j": 0,
+            "is_solid": False,
+            "is_low_signal": False,
+            "theta_bridge": 0.0,
+            "magnitude": 0.25,
+        }
+        assert validate_signature_record(valid_under_modified) is None
+        assert validate_calls == 1
+
+        invalid_under_modified = {**valid_under_modified, "magnitude": 1.0}
+        with pytest.raises(jsonschema.ValidationError):
+            validate_signature_record(invalid_under_modified)
+        assert validate_calls == 2
 
 
 # --- Loader validation tests ---
