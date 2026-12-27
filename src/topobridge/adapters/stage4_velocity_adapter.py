@@ -36,6 +36,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -74,7 +75,7 @@ class _Stage4Volume:
     vx_3d: np.ndarray
     vy_3d: np.ndarray
     vz_3d: np.ndarray
-    raw_provenance: Dict[str, Any]
+    raw_provenance: dict[str, Any]
 
 
 def _load_stage4_volume(velocity_field_path: str, provenance_path: str) -> _Stage4Volume:
@@ -124,7 +125,7 @@ def _load_stage4_volume(velocity_field_path: str, provenance_path: str) -> _Stag
 def _build_stage4_field_bundle_from_volume(
     volume: _Stage4Volume,
     slice_axis: str = "z",
-    slice_index: Optional[int] = None,
+    slice_index: int | None = None,
     solid_threshold_fraction: float = _SOLID_DETECTION_FRACTION,
     include_axial_as_scalar: bool = True,
 ) -> FieldBundle:
@@ -224,7 +225,7 @@ def load_stage4_field_bundle(config: Stage4SliceConfig) -> FieldBundle:
 
 
 def _build_stage4_provenance(
-    raw: Dict[str, Any],
+    raw: dict[str, Any],
     grid_nx: int,
     grid_ny: int,
     slice_axis: str,
