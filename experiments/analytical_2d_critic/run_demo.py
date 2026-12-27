@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from typing import Dict, List
 
 from generate_fields import DEFAULT_NX, DEFAULT_NY, EXPERIMENT_LABEL, generate_cases
 from extract_descriptors import DEFAULT_LOW_SIGNAL_THRESHOLD, extract_case
@@ -16,7 +15,7 @@ def run_demo(
     nx: int = DEFAULT_NX,
     ny: int = DEFAULT_NY,
     low_signal_threshold: float = DEFAULT_LOW_SIGNAL_THRESHOLD,
-) -> Dict[str, object]:
+) -> dict[str, object]:
     """Generate fields, extract descriptors, and assemble a tiny critic summary."""
     output_root = Path(output_root).resolve()
     output_root.mkdir(parents=True, exist_ok=True)
@@ -25,7 +24,7 @@ def run_demo(
     results_root = output_root / "results"
     results_root.mkdir(exist_ok=True)
 
-    case_results: List[Dict[str, object]] = []
+    case_results: list[dict[str, object]] = []
     for artifact in generated:
         case_output_dir = results_root / artifact.case_id
         case_results.append(
@@ -44,7 +43,7 @@ def run_demo(
     return critic_summary
 
 
-def _build_critic_summary(case_results: List[Dict[str, object]]) -> Dict[str, object]:
+def _build_critic_summary(case_results: list[dict[str, object]]) -> dict[str, object]:
     ranked = sorted(
         case_results,
         key=lambda item: item["descriptor_summary"]["descriptor_stats"]["bounded_complexity_index"],
@@ -108,7 +107,7 @@ def _build_critic_summary(case_results: List[Dict[str, object]]) -> Dict[str, ob
     }
 
 
-def _render_cli_summary(critic_summary: Dict[str, object]) -> List[str]:
+def _render_cli_summary(critic_summary: dict[str, object]) -> list[str]:
     rows = [EXPERIMENT_LABEL]
     for item in critic_summary["case_summaries"]:
         rows.append(
@@ -129,7 +128,7 @@ def _render_cli_summary(critic_summary: Dict[str, object]) -> List[str]:
     return rows
 
 
-def _case_observation(item: Dict[str, object], role: str) -> str:
+def _case_observation(item: dict[str, object], role: str) -> str:
     case_id = item["case_id"]
     if case_id == "straight_channel":
         detail = "mostly axial flow with near-zero directional spread"
