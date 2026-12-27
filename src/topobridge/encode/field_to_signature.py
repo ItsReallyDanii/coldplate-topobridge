@@ -598,9 +598,3 @@ def encode_field_stack(
         summary=summary,
         stack_sha256=stack_sha256,
     )
-
-
-def _deterministic_record_id(input_sha256: str, i: int, j: int) -> str:
-    """Compute deterministic 16-char hex ID for a spatial record."""
-    h = hashlib.sha256(f"{input_sha256}:{i}:{j}".encode())
-    return h.hexdigest()[:16]

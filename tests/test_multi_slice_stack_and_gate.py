@@ -354,19 +354,20 @@ class TestMultiSliceStackAggregation:
             field_to_signatures(b, include_records=True).summary for b in bundles
         ]
 
-        hash_calls = 0
-        orig_record_id = fts._deterministic_record_id
+        sha256_calls = 0
+        orig_sha256 = fts.hashlib.sha256
 
-        def _counting_record_id(input_sha256: str, i: int, j: int) -> str:
-            nonlocal hash_calls
-            hash_calls += 1
-            return orig_record_id(input_sha256, i, j)
+        def _counting_sha256(*args, **kwargs):
+            nonlocal sha256_calls
+            sha256_calls += 1
+            return orig_sha256(*args, **kwargs)
 
-        monkeypatch.setattr(fts, "_deterministic_record_id", _counting_record_id)
+        monkeypatch.setattr(fts.hashlib, "sha256", _counting_sha256)
 
         out = encode_field_stack(bundles, slice_indices=[10, 20, 30], slice_axis="z")
 
-        assert hash_calls == 0
+        # Only stack_sha256 should invoke hashlib.sha256 when include_records=False.
+        assert sha256_calls == 1
         assert len(out.slice_outputs) == len(bundles)
         for enc, ref_summary in zip(out.slice_outputs, ref_summaries, strict=True):
             assert isinstance(enc, EncoderOutput)
@@ -388,9 +389,11 @@ class TestMultiSliceStackAggregation:
             )
 
         monkeypatch.setattr(fts, "field_to_signatures", _force_records_fts)
+        sha256_calls = 0
         expected_out = encode_field_stack(
             bundles, slice_indices=[10, 20, 30], slice_axis="z"
         )
+        assert sha256_calls == 1 + len(bundles)
         assert out.stack_sha256 == expected_out.stack_sha256
         assert out.summary == expected_out.summary
 
