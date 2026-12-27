@@ -17,7 +17,7 @@ NOT_PROVEN: physical or topological equivalence with TopoStream vortex tokens.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -29,6 +29,7 @@ from topobridge.ranking.lofo_benchmark import (
     REQUIRED_SOLVER_FIDELITY,
     TOPOBRIDGE_STACK_FEATURES,
     TPMS_SNR_THRESHOLD,
+    _extract_feature_matrix,
     fit_predict_ridge,
     has_all_features,
 )
@@ -95,6 +96,41 @@ def _parse_finite_float(val: Any) -> float | None:
     return parsed
 
 
+_SCALAR_GATE_CHECKS: tuple[tuple[str, Callable[[float], bool], str], ...] = (
+    (
+        "w_without_minus_with_vs_baseline_3f_k",
+        lambda val: val > 0.0,
+        "W(without) - W(with) vs 3-feature baseline must be finite and > 0.0 K",
+    ),
+    (
+        "w_without_minus_with_vs_wetted_area_k",
+        lambda val: val > 0.0,
+        "W(without) - W(with) vs wetted_area_cm2 alone must be finite and > 0.0 K",
+    ),
+    (
+        "spearman_rho_delta_vs_baseline_3f",
+        lambda val: val > 0.0,
+        "LOFO Spearman rho improvement must be finite and > 0.0",
+    ),
+    (
+        "worst_family_regression_vs_baseline_3f_k",
+        lambda val: 0.0 <= val <= _REGRESSION_TOLERANCE_K,
+        (
+            "Worst-family regression vs 3-feature baseline must be finite and in "
+            f"[0.0, {_REGRESSION_TOLERANCE_K}] K"
+        ),
+    ),
+    (
+        "worst_family_regression_vs_wetted_area_k",
+        lambda val: 0.0 <= val <= _REGRESSION_TOLERANCE_K,
+        (
+            "Worst-family regression vs wetted_area_cm2 alone must be finite and in "
+            f"[0.0, {_REGRESSION_TOLERANCE_K}] K"
+        ),
+    ),
+)
+
+
 def verify_gate_artifact(
     gate_artifact: dict[str, Any] | None,
 ) -> tuple[bool, list[str]]:
@@ -141,45 +177,11 @@ def verify_gate_artifact(
             f"'{REQUIRED_SOLVER_FIDELITY}'."
         )
 
-    w_vs_3f_raw = gv.get("w_without_minus_with_vs_baseline_3f_k")
-    w_vs_3f = _parse_finite_float(w_vs_3f_raw)
-    if w_vs_3f is None or not (w_vs_3f > 0.0):
-        reasons.append(
-            "W(without) - W(with) vs 3-feature baseline must be finite and "
-            f"> 0.0 K (got {w_vs_3f_raw})."
-        )
-
-    w_vs_area_raw = gv.get("w_without_minus_with_vs_wetted_area_k")
-    w_vs_area = _parse_finite_float(w_vs_area_raw)
-    if w_vs_area is None or not (w_vs_area > 0.0):
-        reasons.append(
-            "W(without) - W(with) vs wetted_area_cm2 alone must be finite and "
-            f"> 0.0 K (got {w_vs_area_raw})."
-        )
-
-    rho_delta_raw = gv.get("spearman_rho_delta_vs_baseline_3f")
-    rho_delta = _parse_finite_float(rho_delta_raw)
-    if rho_delta is None or not (rho_delta > 0.0):
-        reasons.append(
-            "LOFO Spearman rho improvement must be finite and > 0.0 "
-            f"(got {rho_delta_raw})."
-        )
-
-    reg_3f_raw = gv.get("worst_family_regression_vs_baseline_3f_k")
-    reg_3f = _parse_finite_float(reg_3f_raw)
-    if reg_3f is None or not (0.0 <= reg_3f <= _REGRESSION_TOLERANCE_K):
-        reasons.append(
-            f"Worst-family regression vs 3-feature baseline must be finite and in "
-            f"[0.0, {_REGRESSION_TOLERANCE_K}] K (got {reg_3f_raw})."
-        )
-
-    reg_area_raw = gv.get("worst_family_regression_vs_wetted_area_k")
-    reg_area = _parse_finite_float(reg_area_raw)
-    if reg_area is None or not (0.0 <= reg_area <= _REGRESSION_TOLERANCE_K):
-        reasons.append(
-            f"Worst-family regression vs wetted_area_cm2 alone must be finite and in "
-            f"[0.0, {_REGRESSION_TOLERANCE_K}] K (got {reg_area_raw})."
-        )
+    for field_name, predicate, requirement_desc in _SCALAR_GATE_CHECKS:
+        raw_val = gv.get(field_name)
+        parsed = _parse_finite_float(raw_val)
+        if parsed is None or not predicate(parsed):
+            reasons.append(f"{requirement_desc} (got {raw_val}).")
 
     snr_info = gv.get("tpms_slice_snr")
     if not isinstance(snr_info, dict):
@@ -207,6 +209,72 @@ def verify_gate_artifact(
     return len(reasons) == 0, reasons
 
 
+def _build_ranked_row(
+    candidate: dict[str, Any],
+    *,
+    rank: int,
+    candidate_idx: int,
+    score: float,
+    score_direction: str,
+    id_key: str = "candidate_id",
+    extra_features: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Assemble a ranked candidate row with base physical fields and optional extras."""
+    row: dict[str, Any] = {
+        "rank": rank,
+        "candidate_id": str(candidate.get(id_key, f"cand_{candidate_idx}")),
+        "family": candidate.get("family"),
+        "score": float(score),
+        "score_direction": score_direction,
+        "wetted_area_cm2": float(candidate["wetted_area_cm2"]),
+        "porosity": float(candidate["porosity"]),
+        "log10_r_h": float(candidate["log10_r_h"]),
+    }
+    for feat in extra_features:
+        row[feat] = float(candidate[feat])
+    return row
+
+
+def _rank_with_ridge(
+    candidates: Sequence[dict[str, Any]],
+    training_candidates: Sequence[dict[str, Any]],
+    feature_names: Sequence[str],
+    *,
+    alpha: float = 1.0,
+    target_key: str = "hotspot_temp_k",
+    id_key: str = "candidate_id",
+    extra_row_features: Sequence[str] = (),
+) -> list[dict[str, Any]]:
+    """Predict hotspot temperature via Ridge regression and rank lower-is-better."""
+    X_train = _extract_feature_matrix(training_candidates, feature_names)
+    y_train = np.asarray(
+        [float(c[target_key]) for c in training_candidates],
+        dtype=np.float64,
+    )
+    X_cand = _extract_feature_matrix(candidates, feature_names)
+    scores = fit_predict_ridge(X_train, y_train, X_cand, alpha=alpha)
+    # Lower predicted hotspot temperature is better.
+    order = sorted(
+        range(len(candidates)),
+        key=lambda i: (
+            float(scores[i]),
+            str(candidates[i].get(id_key, f"cand_{i}")),
+        ),
+    )
+    return [
+        _build_ranked_row(
+            candidates[i],
+            rank=rank_idx + 1,
+            candidate_idx=i,
+            score=float(scores[i]),
+            score_direction="lower_is_better",
+            id_key=id_key,
+            extra_features=extra_row_features,
+        )
+        for rank_idx, i in enumerate(order)
+    ]
+
+
 def _rank_primary_physical(
     candidates: Sequence[dict[str, Any]],
     *,
@@ -225,44 +293,16 @@ def _rank_primary_physical(
             f"{list(PRIMARY_FEATURES)}"
         )
 
-    X_cand = np.asarray(
-        [[float(c[f]) for f in PRIMARY_FEATURES] for c in candidates],
-        dtype=np.float64,
-    )
-
     if training_candidates is not None and len(training_candidates) >= 2:
-        X_train = np.asarray(
-            [[float(c[f]) for f in PRIMARY_FEATURES] for c in training_candidates],
-            dtype=np.float64,
+        ranked = _rank_with_ridge(
+            candidates,
+            training_candidates,
+            PRIMARY_FEATURES,
+            alpha=alpha,
+            target_key=target_key,
+            id_key=id_key,
         )
-        y_train = np.asarray(
-            [float(c[target_key]) for c in training_candidates],
-            dtype=np.float64,
-        )
-        scores = fit_predict_ridge(X_train, y_train, X_cand, alpha=alpha)
-        method = "ridge_primary_3f_predicted_hotspot_temp_k"
-        # Lower predicted hotspot temperature is better.
-        order = sorted(
-            range(len(candidates)),
-            key=lambda i: (
-                float(scores[i]),
-                str(candidates[i].get(id_key, f"cand_{i}")),
-            ),
-        )
-        ranked = [
-            {
-                "rank": rank_idx + 1,
-                "candidate_id": str(candidates[i].get(id_key, f"cand_{i}")),
-                "family": candidates[i].get("family"),
-                "score": float(scores[i]),
-                "score_direction": "lower_is_better",
-                "wetted_area_cm2": float(candidates[i]["wetted_area_cm2"]),
-                "porosity": float(candidates[i]["porosity"]),
-                "log10_r_h": float(candidates[i]["log10_r_h"]),
-            }
-            for rank_idx, i in enumerate(order)
-        ]
-        return ranked, method
+        return ranked, "ridge_primary_3f_predicted_hotspot_temp_k"
 
     # Label-free physical baseline screening:
     # Primary physical predictor is wetted_area_cm2 (higher area -> lower hotspot T,
@@ -279,16 +319,14 @@ def _rank_primary_physical(
         ),
     )
     ranked = [
-        {
-            "rank": rank_idx + 1,
-            "candidate_id": str(candidates[i].get(id_key, f"cand_{i}")),
-            "family": candidates[i].get("family"),
-            "score": float(candidates[i]["wetted_area_cm2"]),
-            "score_direction": "higher_is_better",
-            "wetted_area_cm2": float(candidates[i]["wetted_area_cm2"]),
-            "porosity": float(candidates[i]["porosity"]),
-            "log10_r_h": float(candidates[i]["log10_r_h"]),
-        }
+        _build_ranked_row(
+            candidates[i],
+            rank=rank_idx + 1,
+            candidate_idx=i,
+            score=float(candidates[i]["wetted_area_cm2"]),
+            score_direction="higher_is_better",
+            id_key=id_key,
+        )
         for rank_idx, i in enumerate(order)
     ]
     return ranked, method
@@ -369,46 +407,15 @@ def select_candidates(
                 "candidates with both primary physical and multi-slice stack features."
             )
         else:
-            X_train = np.asarray(
-                [[float(c[f]) for f in COMBINED_FEATURES] for c in training_candidates],
-                dtype=np.float64,
+            final_ranking = _rank_with_ridge(
+                candidates,
+                training_candidates,
+                COMBINED_FEATURES,
+                alpha=alpha,
+                target_key=target_key,
+                id_key=id_key,
+                extra_row_features=TOPOBRIDGE_STACK_FEATURES,
             )
-            y_train = np.asarray(
-                [float(c[target_key]) for c in training_candidates],
-                dtype=np.float64,
-            )
-            X_cand = np.asarray(
-                [[float(c[f]) for f in COMBINED_FEATURES] for c in candidates],
-                dtype=np.float64,
-            )
-            scores = fit_predict_ridge(X_train, y_train, X_cand, alpha=alpha)
-            order = sorted(
-                range(len(candidates)),
-                key=lambda i: (
-                    float(scores[i]),
-                    str(candidates[i].get(id_key, f"cand_{i}")),
-                ),
-            )
-            final_ranking = [
-                {
-                    "rank": rank_idx + 1,
-                    "candidate_id": str(candidates[i].get(id_key, f"cand_{i}")),
-                    "family": candidates[i].get("family"),
-                    "score": float(scores[i]),
-                    "score_direction": "lower_is_better",
-                    "wetted_area_cm2": float(candidates[i]["wetted_area_cm2"]),
-                    "porosity": float(candidates[i]["porosity"]),
-                    "log10_r_h": float(candidates[i]["log10_r_h"]),
-                    "tb_stack_theta_std_mean": float(
-                        candidates[i]["tb_stack_theta_std_mean"]
-                    ),
-                    "tb_stack_grad_mean": float(candidates[i]["tb_stack_grad_mean"]),
-                    "tb_stack_trans_ratio_mean": float(
-                        candidates[i]["tb_stack_trans_ratio_mean"]
-                    ),
-                }
-                for rank_idx, i in enumerate(order)
-            ]
             secondary_applied = True
             secondary_method = "ridge_primary_3f_plus_tb_stack_predicted_hotspot_temp_k"
             secondary_features_used = list(TOPOBRIDGE_STACK_FEATURES)
