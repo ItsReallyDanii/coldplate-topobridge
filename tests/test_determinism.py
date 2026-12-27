@@ -19,10 +19,10 @@ from topobridge.encode.field_to_signature import field_to_signatures
 
 def _write_test_field(tmp_path: Path, seed: int = 42) -> Path:
     """Write a reproducible test field with sidecar."""
-    rng = np.random.RandomState(seed)
+    rng = np.random.default_rng(seed)
     ny, nx = 16, 16
-    u = rng.randn(ny, nx).astype(np.float64)
-    v = rng.randn(ny, nx).astype(np.float64)
+    u = rng.standard_normal((ny, nx)).astype(np.float64)
+    v = rng.standard_normal((ny, nx)).astype(np.float64)
     # Some solid pixels
     solid_mask = np.zeros((ny, nx), dtype=np.uint8)
     solid_mask[0:2, :] = 1  # top 2 rows solid
