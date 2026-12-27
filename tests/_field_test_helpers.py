@@ -1,4 +1,4 @@
-"""Shared 2D synthetic field and provenance sidecar helpers for core tests."""
+"""Shared 2D and 3D Stage 4 synthetic field and provenance sidecar helpers for tests."""
 
 from __future__ import annotations
 
@@ -70,3 +70,42 @@ def write_field_fixture(
     meta_path = tmp_path / f"{stem}.meta.json"
     meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True), encoding="utf-8")
     return npz_path
+
+
+def write_stage4_fixture(
+    tmp_path: Path,
+    vx: np.ndarray,
+    vy: np.ndarray,
+    vz: np.ndarray,
+    *,
+    velocity_filename: str = "velocity_field.npz",
+    provenance_filename: str = "provenance.json",
+    compressed: bool = False,
+    candidate_id: str = "synthetic_cand",
+    stage: str = "stage4_sim",
+    git_sha: str | None = "deadbeef",
+    timestamp: str | None = "2026-03-10T17:00:00Z",
+    voxel_size_mm: float | None = 0.25,
+    provenance_overrides: dict[str, Any] | None = None,
+) -> tuple[Path, Path]:
+    """Write a 3D Stage 4 ``.npz`` velocity archive and ``provenance.json`` sidecar."""
+    vel_path = tmp_path / velocity_filename
+    saver = np.savez_compressed if compressed else np.savez
+    saver(str(vel_path), vx=vx, vy=vy, vz=vz)
+
+    provenance: dict[str, Any] = {
+        "candidate_id": candidate_id,
+        "stage": stage,
+        "git_sha": git_sha,
+        "timestamp": timestamp,
+        "simulation": {"grid": {"voxel_size_mm": voxel_size_mm}},
+    }
+    if provenance_overrides:
+        provenance.update(provenance_overrides)
+
+    prov_path = tmp_path / provenance_filename
+    prov_path.write_text(
+        json.dumps(provenance, indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
+    return vel_path, prov_path

@@ -1,12 +1,12 @@
 """Parity and regression tests for scripts/slice_sweep.py."""
 
 import importlib.util
-import json
 from pathlib import Path
 from types import ModuleType
 
 import numpy as np
 import pytest
+from _field_test_helpers import write_stage4_fixture
 
 from topobridge.adapters import stage4_velocity_adapter
 from topobridge.adapters.stage4_velocity_adapter import (
@@ -40,22 +40,17 @@ def _write_synthetic_stage4_volume(
     vy[:2, :2, :] = 0.0
     vz[:2, :2, :] = 0.0
 
-    vel_path = tmp_path / "velocity_field.npz"
-    prov_path = tmp_path / "provenance.json"
-    np.savez(vel_path, vx=vx, vy=vy, vz=vz)
-    prov_path.write_text(
-        json.dumps(
-            {
-                "candidate_id": "synthetic_test_candidate",
-                "stage": "stage4_sim",
-                "git_sha": "0123456789abcdef",
-                "timestamp": "2026-01-01T00:00:00Z",
-                "simulation": {"grid": {"voxel_size_mm": 0.1}},
-            }
-        ),
-        encoding="utf-8",
+    return write_stage4_fixture(
+        tmp_path,
+        vx,
+        vy,
+        vz,
+        candidate_id="synthetic_test_candidate",
+        stage="stage4_sim",
+        git_sha="0123456789abcdef",
+        timestamp="2026-01-01T00:00:00Z",
+        voxel_size_mm=0.1,
     )
-    return vel_path, prov_path
 
 
 def _reference_run_sweep(

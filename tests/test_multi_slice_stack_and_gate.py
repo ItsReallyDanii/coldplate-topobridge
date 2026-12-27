@@ -14,7 +14,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from _field_test_helpers import write_field_fixture
+from _field_test_helpers import write_field_fixture, write_stage4_fixture
 
 from topobridge.adapters import stage4_velocity_adapter
 from topobridge.adapters.coldplate_field_loader import load_field_bundle
@@ -413,20 +413,17 @@ class TestMultiSliceStackAggregation:
         vy[:2, :2, :] = 0.0
         vz[:2, :2, :] = 0.0
 
-        vel_path = tmp_path / "velocity_field.npz"
-        prov_path = tmp_path / "provenance.json"
-        np.savez_compressed(str(vel_path), vx=vx, vy=vy, vz=vz)
-        prov_path.write_text(
-            json.dumps(
-                {
-                    "candidate_id": "synthetic_cand",
-                    "stage": "stage4_sim",
-                    "git_sha": "deadbeef1234",
-                    "timestamp": "2026-03-10T17:00:00Z",
-                    "simulation": {"grid": {"voxel_size_mm": 0.25}},
-                }
-            ),
-            encoding="utf-8",
+        vel_path, prov_path = write_stage4_fixture(
+            tmp_path,
+            vx,
+            vy,
+            vz,
+            compressed=True,
+            candidate_id="synthetic_cand",
+            stage="stage4_sim",
+            git_sha="deadbeef1234",
+            timestamp="2026-03-10T17:00:00Z",
+            voxel_size_mm=0.25,
         )
 
         orig_np_load = stage4_velocity_adapter.np.load
@@ -622,21 +619,18 @@ class TestMultiSliceStackAggregation:
         vy[:6, :6, :] = 0.0
         vz[:6, :6, :] = 0.0
 
-        vel_path = tmp_path / f"vel_{dtype.__name__}_{compressed}.npz"
-        prov_path = tmp_path / "provenance.json"
-        saver = np.savez_compressed if compressed else np.savez
-        saver(str(vel_path), vx=vx, vy=vy, vz=vz)
-        prov_path.write_text(
-            json.dumps(
-                {
-                    "candidate_id": "streaming_parity_cand",
-                    "stage": "stage4_sim",
-                    "git_sha": "abcdef012345",
-                    "timestamp": "2026-03-10T17:00:00Z",
-                    "simulation": {"grid": {"voxel_size_mm": 0.2}},
-                }
-            ),
-            encoding="utf-8",
+        vel_path, prov_path = write_stage4_fixture(
+            tmp_path,
+            vx,
+            vy,
+            vz,
+            velocity_filename=f"vel_{dtype.__name__}_{compressed}.npz",
+            compressed=compressed,
+            candidate_id="streaming_parity_cand",
+            stage="stage4_sim",
+            git_sha="abcdef012345",
+            timestamp="2026-03-10T17:00:00Z",
+            voxel_size_mm=0.2,
         )
 
         # Measure peak traced memory during multi-slice stack load

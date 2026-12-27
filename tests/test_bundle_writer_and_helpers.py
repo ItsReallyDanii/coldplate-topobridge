@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 import jsonschema
 import numpy as np
 import pytest
-from _field_test_helpers import write_field_fixture
+from _field_test_helpers import write_field_fixture, write_stage4_fixture
 
 from topobridge.adapters import coldplate_field_loader, stage4_velocity_adapter
 from topobridge.adapters.coldplate_field_loader import load_field_bundle
@@ -65,22 +65,17 @@ def _write_stage4_field(tmp_path: Path) -> tuple[Path, Path]:
     vy[0, :, :] = 0.0
     vz[0, :, :] = 0.0
 
-    vel_path = tmp_path / "velocity_field.npz"
-    np.savez(str(vel_path), vx=vx, vy=vy, vz=vz)
-    prov_path = tmp_path / "provenance.json"
-    prov_path.write_text(
-        json.dumps(
-            {
-                "git_sha": "deadbeef",
-                "timestamp": "2026-03-10T17:00:00Z",
-                "candidate_id": "cand_unit",
-                "stage": "stage4_sim",
-                "simulation": {"grid": {"voxel_size_mm": 0.5}},
-            }
-        ),
-        encoding="utf-8",
+    return write_stage4_fixture(
+        tmp_path,
+        vx,
+        vy,
+        vz,
+        candidate_id="cand_unit",
+        stage="stage4_sim",
+        git_sha="deadbeef",
+        timestamp="2026-03-10T17:00:00Z",
+        voxel_size_mm=0.5,
     )
-    return vel_path, prov_path
 
 
 class TestBundleWriter:
