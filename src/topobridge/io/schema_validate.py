@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 from functools import cache
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -29,8 +30,10 @@ except ImportError:
     _VALIDATION_ERRORS = (OSError, ValueError, TypeError, ImportError)
 
 
-# Schema file locations relative to this module
-_SCHEMA_DIR = (Path(__file__).parent.parent.parent.parent / "schemas").resolve()
+# Packaged schema directory loaded via importlib.resources (overridable in tests)
+_PACKAGED_SCHEMA_DIR = resources.files("topobridge").joinpath("schemas")
+_DEFAULT_SCHEMA_DIR = Path(str(_PACKAGED_SCHEMA_DIR)).resolve()
+_SCHEMA_DIR: Path = _DEFAULT_SCHEMA_DIR
 
 # Artifacts that must be present and hash-verified in manifest["files"]
 _REQUIRED_MANIFEST_FILES = (
@@ -42,7 +45,18 @@ _REQUIRED_MANIFEST_FILES = (
 
 def _load_schema(schema_name: str) -> dict:
     """Load a bridge-local schema by filename (without .schema.json extension)."""
-    schema_path = _SCHEMA_DIR / f"{schema_name}.schema.json"
+    filename = f"{schema_name}.schema.json"
+    schema_dir = Path(_SCHEMA_DIR)
+    if schema_dir.resolve() == _DEFAULT_SCHEMA_DIR:
+        schema_resource = _PACKAGED_SCHEMA_DIR.joinpath(filename)
+        if not schema_resource.is_file():
+            raise FileNotFoundError(
+                f"Schema not found: {schema_resource}\nExpected in: {_SCHEMA_DIR}"
+            )
+        with schema_resource.open("r", encoding="utf-8") as f:
+            return json.load(f)
+
+    schema_path = schema_dir / filename
     if not schema_path.exists():
         raise FileNotFoundError(
             f"Schema not found: {schema_path}\nExpected in: {_SCHEMA_DIR}"
@@ -63,7 +77,7 @@ def _build_validator(schema_path: Path) -> Any:
 
 def _get_validator(schema_name: str) -> Any:
     """Return a cached compiled validator for the named bridge schema."""
-    schema_path = _SCHEMA_DIR / f"{schema_name}.schema.json"
+    schema_path = Path(_SCHEMA_DIR) / f"{schema_name}.schema.json"
     return _build_validator(schema_path)
 
 
