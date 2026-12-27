@@ -6,6 +6,7 @@ Does NOT capture parent repo internals at runtime.
 
 import hashlib
 import subprocess
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -106,6 +107,14 @@ def compute_file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def compute_bridge_run_sha256(file_hashes: Mapping[str, str]) -> str:
+    """Compute deterministic run-level SHA-256 over sorted filename:digest pairs."""
+    h = hashlib.sha256()
+    for fname in sorted(file_hashes.keys()):
+        h.update(f"{fname}:{file_hashes[fname]}".encode())
+    return h.hexdigest()
+
+
 def build_manifest(
     output_dir: Path,
     input_sha256: str,
@@ -135,10 +144,7 @@ def build_manifest(
             file_hashes[fname] = compute_file_sha256(fpath)
 
     # Deterministic run-level hash: sha256(sorted file hashes)
-    h = hashlib.sha256()
-    for fname in sorted(file_hashes.keys()):
-        h.update(f"{fname}:{file_hashes[fname]}".encode())
-    bridge_run_sha256 = h.hexdigest()
+    bridge_run_sha256 = compute_bridge_run_sha256(file_hashes)
 
     return {
         "schema_version": "1.0.0",
