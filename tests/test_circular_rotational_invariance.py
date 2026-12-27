@@ -20,6 +20,7 @@ from topobridge.adapters.coldplate_field_loader import FieldBundle, load_field_b
 from topobridge.adapters.stage4_velocity_adapter import load_stage4_field_stack
 from topobridge.encode.field_to_signature import (
     _CIRCULAR_R_EPS,
+    _wrap_angle_diff,
     encode_field_stack,
     field_to_signatures,
 )
@@ -159,6 +160,83 @@ class TestCircularDescriptorsUniformAndBranchCut:
         assert theta_std == pytest.approx(
             math.sqrt(-2.0 * math.log(_CIRCULAR_R_EPS)), rel=1e-12
         )
+
+    def test_wrap_angle_diff_parity_and_special_values(self) -> None:
+        """_wrap_angle_diff matches trig wrapping within 2 eps and handles NaN/Inf."""
+        eps2 = 2.0 * np.finfo(np.float64).eps  # ~4.44089e-16 (1 ULP near pi)
+        rng = np.random.default_rng(12345)
+        random_diffs = rng.uniform(-2.0 * np.pi, 2.0 * np.pi, size=100_000)
+        wrapped = _wrap_angle_diff(random_diffs)
+        expected = np.arctan2(np.sin(random_diffs), np.cos(random_diffs))
+        assert float(np.max(np.abs(wrapped - expected))) <= eps2
+
+        # Exact +-pi branch cuts and 0 / +-2pi boundaries
+        branch_cuts = np.array(
+            [-2.0 * np.pi, -np.pi, -0.0, 0.0, np.pi, 2.0 * np.pi], dtype=np.float64
+        )
+        wrapped_cuts = _wrap_angle_diff(branch_cuts)
+        expected_cuts = np.arctan2(np.sin(branch_cuts), np.cos(branch_cuts))
+        assert float(np.max(np.abs(wrapped_cuts - expected_cuts))) <= eps2
+        assert wrapped_cuts[1] == -np.pi
+        assert wrapped_cuts[4] == np.pi
+
+        # NaN propagation and +-Inf -> NaN
+        specials = np.array([np.nan, np.inf, -np.inf], dtype=np.float64)
+        with np.errstate(invalid="ignore"):
+            wrapped_specials = _wrap_angle_diff(specials)
+        assert np.all(np.isnan(wrapped_specials))
+
+    def test_zero_threshold_with_zero_magnitude_fluid_pixels_preserves_circular_parity(
+        self, tmp_path: Path
+    ) -> None:
+        """Zero threshold with zero-magnitude pixels stays finite and matches trig."""
+        eps2 = 2.0 * np.finfo(np.float64).eps
+        ny, nx = 8, 8
+        u = np.full((ny, nx), 2.0, dtype=np.float64)
+        v = np.full((ny, nx), 1.5, dtype=np.float64)
+        # Include both positive-zero and signed-negative-zero fluid pixels
+        u[0, 0], v[0, 0] = 0.0, 0.0
+        u[0, 1], v[0, 1] = -0.0, 0.0
+        u[1, 0], v[1, 0] = 0.0, -0.0
+        u[1, 1], v[1, 1] = -0.0, -0.0
+        solid_mask = np.zeros((ny, nx), dtype=np.uint8)
+        solid_mask[7, 7] = 1
+
+        npz_path = write_field_fixture(
+            tmp_path, u, v, solid_mask, stem="zero_mag_active", **_ROT_META
+        )
+        bundle = load_field_bundle(str(npz_path))
+        with np.errstate(divide="raise", invalid="raise"):
+            output = field_to_signatures(
+                bundle, low_signal_threshold_fraction=0.0, include_records=False
+            )
+
+        assert output.summary["n_active_pixels"] == ny * nx - 1
+        assert output.summary["n_low_signal_pixels"] == 0
+
+        active_thetas = output.theta_field[
+            (~bundle.solid_mask.astype(bool)) & (~output.low_signal_mask)
+        ]
+        cos_mean_ref = float(np.mean(np.cos(active_thetas)))
+        sin_mean_ref = float(np.mean(np.sin(active_thetas)))
+        r_ref = float(np.hypot(cos_mean_ref, sin_mean_ref))
+        theta_mean_ref = (
+            float(np.arctan2(sin_mean_ref, cos_mean_ref))
+            if r_ref > _CIRCULAR_R_EPS
+            else 0.0
+        )
+        r_clamped_ref = float(np.clip(r_ref, _CIRCULAR_R_EPS, 1.0))
+        theta_std_ref = (
+            0.0
+            if r_clamped_ref >= 1.0
+            else float(np.sqrt(-2.0 * np.log(r_clamped_ref)))
+        )
+
+        theta_stats = output.summary["theta_stats"]
+        assert math.isfinite(theta_stats["mean_rad"])
+        assert math.isfinite(theta_stats["std_rad"])
+        assert abs(theta_stats["mean_rad"] - theta_mean_ref) <= eps2
+        assert abs(theta_stats["std_rad"] - theta_std_ref) <= eps2
 
 
 class TestCircularDescriptorsSwirlAndRotations:

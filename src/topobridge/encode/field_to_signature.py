@@ -38,10 +38,13 @@ _TRANSVERSE_ABSOLUTE_FLOOR = 1e-6  # m/s (or dimensionless — same field units)
 # deviation sqrt(-2 * ln(R)) so R = 0 stays finite and R > 1 never produces NaN.
 _CIRCULAR_R_EPS = 1e-12
 
+_TWO_PI = 2.0 * np.pi
+_INV_TWO_PI = 1.0 / _TWO_PI
+
 
 def _wrap_angle_diff(dtheta: np.ndarray) -> np.ndarray:
     """Wrap angular differences into [-pi, pi] across the +-pi branch cut."""
-    return np.arctan2(np.sin(dtheta), np.cos(dtheta))
+    return dtheta - _TWO_PI * np.rint(dtheta * _INV_TWO_PI)
 
 
 def _wrapped_gradient_2d(
@@ -240,8 +243,11 @@ def field_to_signatures(
     # Step 3: Theta field
     # Only compute for fluid, valid-signal pixels
     active_mask = (~solid_mask) & (~low_signal_mask)
+    u_active = u[active_mask]
+    v_active = v[active_mask]
+    active_thetas = np.arctan2(v_active, u_active)
     theta_field = np.full((ny, nx), np.nan, dtype=np.float64)
-    theta_field[active_mask] = np.arctan2(v[active_mask], u[active_mask])
+    theta_field[active_mask] = active_thetas
 
     # Step 4: Generate records
     # Use deterministic record IDs: sha256(input_hash + ":" + i + ":" + j)[:16]
@@ -341,9 +347,22 @@ def field_to_signatures(
     n_total = ny * nx
 
     if n_active > 0:
-        active_thetas = theta_field[active_mask]
-        cos_mean = float(np.mean(np.cos(active_thetas)))
-        sin_mean = float(np.mean(np.sin(active_thetas)))
+        active_mags = magnitude_field[active_mask]
+        if threshold > 0.0 or bool(np.all(active_mags > 0.0)):
+            cos_active = u_active / active_mags
+            sin_active = v_active / active_mags
+        else:
+            nonzero = active_mags > 0.0
+            cos_active = np.empty(active_mags.shape, dtype=np.float64)
+            sin_active = np.empty(active_mags.shape, dtype=np.float64)
+            if bool(np.any(nonzero)):
+                cos_active[nonzero] = u_active[nonzero] / active_mags[nonzero]
+                sin_active[nonzero] = v_active[nonzero] / active_mags[nonzero]
+            zero = ~nonzero
+            cos_active[zero] = np.cos(active_thetas[zero])
+            sin_active[zero] = np.sin(active_thetas[zero])
+        cos_mean = float(np.mean(cos_active))
+        sin_mean = float(np.mean(sin_active))
         resultant_length = float(np.hypot(cos_mean, sin_mean))
         theta_mean = (
             float(np.arctan2(sin_mean, cos_mean))
@@ -356,7 +375,6 @@ def field_to_signatures(
         )
         theta_abs_mean = float(np.mean(np.abs(active_thetas)))
 
-        active_mags = magnitude_field[active_mask]
         mag_mean = float(np.mean(active_mags))
         mag_std = float(np.std(active_mags))
 
