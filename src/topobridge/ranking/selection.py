@@ -16,6 +16,7 @@ NOT_PROVEN: physical or topological equivalence with TopoStream vortex tokens.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from typing import Any
 
@@ -83,6 +84,19 @@ def validate_requested_features(
         )
 
 
+def _parse_finite_float(val: Any) -> float | None:
+    """Parse a finite float, rejecting None, booleans, non-numeric values, NaN, and +/-Inf."""
+    if val is None or isinstance(val, (bool, np.bool_)):
+        return None
+    try:
+        parsed = float(val)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(parsed):
+        return None
+    return parsed
+
+
 def verify_gate_artifact(gate_artifact: dict[str, Any] | None) -> tuple[bool, list[str]]:
     """Independently verify a benchmark/gate artifact before enabling secondary ranking.
 
@@ -93,6 +107,9 @@ def verify_gate_artifact(gate_artifact: dict[str, Any] | None) -> tuple[bool, li
     if gate_artifact is None:
         return False, ["No Navier-Stokes CHT LOFO gate artifact supplied; secondary ranking defaults to disabled."]
 
+    if not isinstance(gate_artifact, dict):
+        return False, ["Invalid gate artifact structure."]
+
     gv = gate_artifact.get("gate_verdict", gate_artifact)
     if not isinstance(gv, dict):
         return False, ["Invalid gate artifact structure."]
@@ -102,11 +119,17 @@ def verify_gate_artifact(gate_artifact: dict[str, Any] | None) -> tuple[bool, li
     if gv.get("verdict") != "PASS" or gv.get("gate_passed") is not True:
         reasons.append("Gate artifact verdict is not PASS.")
 
-    if gv.get("promotion_status") == "PROMOTION_BLOCKED":
-        reasons.append("Gate artifact promotion_status is PROMOTION_BLOCKED.")
+    if gv.get("promotion_status") != "PROMOTION_ALLOWED":
+        reasons.append(
+            f"Gate artifact promotion_status must be 'PROMOTION_ALLOWED' "
+            f"(got {gv.get('promotion_status')!r})."
+        )
 
-    if gv.get("secondary_ranking_enabled") is False:
-        reasons.append("Gate artifact has secondary_ranking_enabled=False.")
+    if gv.get("secondary_ranking_enabled") is not True:
+        reasons.append(
+            f"Gate artifact secondary_ranking_enabled must be True "
+            f"(got {gv.get('secondary_ranking_enabled')!r})."
+        )
 
     fidelity = gv.get("solver_fidelity")
     if fidelity != REQUIRED_SOLVER_FIDELITY:
@@ -115,49 +138,64 @@ def verify_gate_artifact(gate_artifact: dict[str, Any] | None) -> tuple[bool, li
             f"'{REQUIRED_SOLVER_FIDELITY}'."
         )
 
-    w_vs_3f = gv.get("w_without_minus_with_vs_baseline_3f_k")
-    if w_vs_3f is None or float(w_vs_3f) <= 0.0:
+    w_vs_3f_raw = gv.get("w_without_minus_with_vs_baseline_3f_k")
+    w_vs_3f = _parse_finite_float(w_vs_3f_raw)
+    if w_vs_3f is None or not (w_vs_3f > 0.0):
         reasons.append(
-            f"W(without) - W(with) vs 3-feature baseline must be > 0.0 K (got {w_vs_3f})."
+            f"W(without) - W(with) vs 3-feature baseline must be finite and > 0.0 K (got {w_vs_3f_raw})."
         )
 
-    w_vs_area = gv.get("w_without_minus_with_vs_wetted_area_k")
-    if w_vs_area is None or float(w_vs_area) <= 0.0:
+    w_vs_area_raw = gv.get("w_without_minus_with_vs_wetted_area_k")
+    w_vs_area = _parse_finite_float(w_vs_area_raw)
+    if w_vs_area is None or not (w_vs_area > 0.0):
         reasons.append(
-            f"W(without) - W(with) vs wetted_area_cm2 alone must be > 0.0 K (got {w_vs_area})."
+            f"W(without) - W(with) vs wetted_area_cm2 alone must be finite and > 0.0 K (got {w_vs_area_raw})."
         )
 
-    rho_delta = gv.get("spearman_rho_delta_vs_baseline_3f")
-    if rho_delta is None or float(rho_delta) <= 0.0:
+    rho_delta_raw = gv.get("spearman_rho_delta_vs_baseline_3f")
+    rho_delta = _parse_finite_float(rho_delta_raw)
+    if rho_delta is None or not (rho_delta > 0.0):
         reasons.append(
-            f"LOFO Spearman rho improvement must be > 0.0 (got {rho_delta})."
+            f"LOFO Spearman rho improvement must be finite and > 0.0 (got {rho_delta_raw})."
         )
 
-    reg_3f = gv.get("worst_family_regression_vs_baseline_3f_k")
-    if reg_3f is None or float(reg_3f) > _REGRESSION_TOLERANCE_K:
+    reg_3f_raw = gv.get("worst_family_regression_vs_baseline_3f_k")
+    reg_3f = _parse_finite_float(reg_3f_raw)
+    if reg_3f is None or not (0.0 <= reg_3f <= _REGRESSION_TOLERANCE_K):
         reasons.append(
-            f"Worst-family regression vs 3-feature baseline must be 0.0 K (got {reg_3f})."
+            f"Worst-family regression vs 3-feature baseline must be finite and in "
+            f"[0.0, {_REGRESSION_TOLERANCE_K}] K (got {reg_3f_raw})."
         )
 
-    reg_area = gv.get("worst_family_regression_vs_wetted_area_k")
-    if reg_area is None or float(reg_area) > _REGRESSION_TOLERANCE_K:
+    reg_area_raw = gv.get("worst_family_regression_vs_wetted_area_k")
+    reg_area = _parse_finite_float(reg_area_raw)
+    if reg_area is None or not (0.0 <= reg_area <= _REGRESSION_TOLERANCE_K):
         reasons.append(
-            f"Worst-family regression vs wetted_area_cm2 alone must be 0.0 K (got {reg_area})."
+            f"Worst-family regression vs wetted_area_cm2 alone must be finite and in "
+            f"[0.0, {_REGRESSION_TOLERANCE_K}] K (got {reg_area_raw})."
         )
 
-    snr_info = gv.get("tpms_slice_snr") or {}
-    theta_snr = snr_info.get("theta_std_snr")
-    grad_snr = snr_info.get("grad_mean_snr")
-    if (
-        theta_snr is None
-        or grad_snr is None
-        or float(theta_snr) <= TPMS_SNR_THRESHOLD
-        or float(grad_snr) <= TPMS_SNR_THRESHOLD
-    ):
+    snr_info = gv.get("tpms_slice_snr")
+    if not isinstance(snr_info, dict):
         reasons.append(
-            f"TPMS slice-to-slice SNR must exceed {TPMS_SNR_THRESHOLD} "
-            f"(got theta_std_snr={theta_snr}, grad_mean_snr={grad_snr})."
+            f"TPMS slice-to-slice SNR must be a mapping with finite values > {TPMS_SNR_THRESHOLD} "
+            f"(got {snr_info!r})."
         )
+    else:
+        theta_snr_raw = snr_info.get("theta_std_snr")
+        grad_snr_raw = snr_info.get("grad_mean_snr")
+        theta_snr = _parse_finite_float(theta_snr_raw)
+        grad_snr = _parse_finite_float(grad_snr_raw)
+        if (
+            theta_snr is None
+            or grad_snr is None
+            or not (theta_snr > TPMS_SNR_THRESHOLD)
+            or not (grad_snr > TPMS_SNR_THRESHOLD)
+        ):
+            reasons.append(
+                f"TPMS slice-to-slice SNR must be finite and exceed {TPMS_SNR_THRESHOLD} "
+                f"(got theta_std_snr={theta_snr_raw}, grad_mean_snr={grad_snr_raw})."
+            )
 
     return len(reasons) == 0, reasons
 
