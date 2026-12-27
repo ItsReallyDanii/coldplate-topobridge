@@ -6,8 +6,8 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Dict, Iterable, List, Set, Tuple
 
 import numpy as np
 
@@ -46,7 +46,7 @@ def extract_case(
     stack_artifact: StackArtifact,
     output_dir: Path,
     low_signal_threshold: float = DEFAULT_LOW_SIGNAL_THRESHOLD,
-) -> Dict[str, object]:
+) -> dict[str, object]:
     """Encode one generated stack and emit sandbox descriptor files."""
     output_dir = Path(output_dir).resolve()
     slices_root = (output_dir / "slices").resolve()
@@ -55,8 +55,8 @@ def extract_case(
             f"Resolved slices directory {slices_root} escapes output directory {output_dir}."
         )
 
-    seen_slice_ids: Set[str] = set()
-    validated_slices: List[Tuple[SliceArtifact, Path]] = []
+    seen_slice_ids: set[str] = set()
+    validated_slices: list[tuple[SliceArtifact, Path]] = []
     for slice_artifact in stack_artifact.slice_artifacts:
         slice_id = _validate_slice_id(slice_artifact.slice_id)
         if slice_id in seen_slice_ids:
@@ -73,7 +73,7 @@ def extract_case(
     output_dir.mkdir(parents=True, exist_ok=True)
     slices_root.mkdir(exist_ok=True)
 
-    slice_results: List[Dict[str, object]] = []
+    slice_results: list[dict[str, object]] = []
     for slice_artifact, slice_output_dir in validated_slices:
         slice_results.append(
             extract_slice(
@@ -105,7 +105,7 @@ def extract_slice(
     artifact_path: Path,
     output_dir: Path,
     low_signal_threshold: float = DEFAULT_LOW_SIGNAL_THRESHOLD,
-) -> Dict[str, object]:
+) -> dict[str, object]:
     artifact_path = Path(artifact_path).resolve()
     output_dir = Path(output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -187,8 +187,8 @@ def _build_field_contract(
     artifact_path: Path,
     bundle,
     encoder_output,
-    raw_meta: Dict[str, object],
-) -> Dict[str, object]:
+    raw_meta: dict[str, object],
+) -> dict[str, object]:
     mag = encoder_output.magnitude_field
     fluid_mask = ~bundle.solid_mask.astype(bool)
     if fluid_mask.any():
@@ -221,9 +221,9 @@ def _build_field_contract(
 def _build_slice_descriptor_summary(
     bundle,
     encoder_output,
-    case_meta: Dict[str, object],
+    case_meta: dict[str, object],
     low_signal_threshold: float,
-) -> Dict[str, object]:
+) -> dict[str, object]:
     active_mask = (~bundle.solid_mask.astype(bool)) & (~encoder_output.low_signal_mask)
     magnitude = encoder_output.magnitude_field
     theta = encoder_output.theta_field
@@ -325,9 +325,9 @@ def _build_slice_descriptor_summary(
 
 def _build_case_summary(
     stack_artifact: StackArtifact,
-    slice_results: List[Dict[str, object]],
+    slice_results: list[dict[str, object]],
     low_signal_threshold: float,
-) -> Dict[str, object]:
+) -> dict[str, object]:
     sorted_slices = sorted(slice_results, key=lambda item: item["slice_index"])
     slice_rows = []
     slice_complexities = []
@@ -449,13 +449,13 @@ def _stack_complexity_index(
 
 
 def _slice_descriptor_tokens(
-    case_meta: Dict[str, object],
+    case_meta: dict[str, object],
     complexity_index: float,
     deflection_fraction: float,
     acceleration_ratio: float,
     theta_std: float,
     solid_fraction: float,
-) -> List[str]:
+) -> list[str]:
     tokens = [
         "EXPERIMENTAL_SANDBOX",
         "SIMPLE_3D_PROXY_SLICE",
@@ -506,7 +506,7 @@ def _stack_descriptor_tokens(
     stack_complexity_index: float,
     complexity_span: float,
     deflection_mean: float,
-) -> List[str]:
+) -> list[str]:
     tokens = [
         "EXPERIMENTAL_SANDBOX",
         "SIMPLE_3D_PROXY_STACK",
@@ -537,13 +537,13 @@ def _stack_descriptor_tokens(
     return tokens
 
 
-def _write_json(path: Path, payload: Dict[str, object]) -> None:
+def _write_json(path: Path, payload: dict[str, object]) -> None:
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         json.dump(payload, handle, indent=2, sort_keys=True)
         handle.write("\n")
 
 
-def _format_cli_rows(result: Dict[str, object]) -> Iterable[str]:
+def _format_cli_rows(result: dict[str, object]) -> Iterable[str]:
     stats = result["case_summary"]["stack_descriptor_stats"]
     yield (
         f"{result['case_id']}: {result['provenance_class']} | "
@@ -578,8 +578,8 @@ def main() -> int:
     with open(manifest_path, "r", encoding="utf-8") as handle:
         manifest = json.load(handle)
 
-    seen_slice_ids: Set[str] = set()
-    slice_artifacts: List[SliceArtifact] = []
+    seen_slice_ids: set[str] = set()
+    slice_artifacts: list[SliceArtifact] = []
     for item in manifest["slice_artifacts"]:
         slice_id = _validate_slice_id(item["slice_id"])
         if slice_id in seen_slice_ids:

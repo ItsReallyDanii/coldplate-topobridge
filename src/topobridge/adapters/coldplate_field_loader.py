@@ -12,7 +12,7 @@ import json
 import subprocess
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
-from typing import Optional, Dict, Any, Tuple
+from typing import Any
 
 import numpy as np
 
@@ -32,12 +32,12 @@ class FieldProvenance:
     preprocessing: list
     grid_nx: int
     grid_ny: int
-    source_commit: Optional[str] = None
-    grid_dx: Optional[float] = None
-    grid_dy: Optional[float] = None
-    field_frozen_at: Optional[str] = None
+    source_commit: str | None = None
+    grid_dx: float | None = None
+    grid_dy: float | None = None
+    field_frozen_at: str | None = None
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -60,10 +60,10 @@ class FieldBundle:
     provenance: FieldProvenance
     input_path: str
     input_sha256: str
-    scalar: Optional[np.ndarray] = None
+    scalar: np.ndarray | None = None
 
     @property
-    def shape(self) -> Tuple[int, int]:
+    def shape(self) -> tuple[int, int]:
         return self.u.shape  # (ny, nx)
 
 
@@ -71,7 +71,7 @@ class FieldBundle:
 
 def load_field_bundle(
     artifact_path: str,
-    sidecar_path: Optional[str] = None,
+    sidecar_path: str | None = None,
     low_signal_threshold_fraction: float = 0.01,
 ) -> FieldBundle:
     """Load and validate a frozen 2D field bundle from .npz file.
@@ -185,8 +185,8 @@ def _coerce_uint8(arr: np.ndarray, name: str) -> np.ndarray:
 
 def _load_provenance(
     artifact_path: Path,
-    sidecar_path: Optional[str],
-    array_shape: Tuple[int, int],
+    sidecar_path: str | None,
+    array_shape: tuple[int, int],
 ) -> FieldProvenance:
     """Load and validate provenance from sidecar JSON."""
 
@@ -243,7 +243,7 @@ def _load_provenance(
     )
 
 
-def get_bridge_git_sha() -> Optional[str]:
+def get_bridge_git_sha() -> str | None:
     """Get current git SHA of the bridge repo (not parent repos)."""
     try:
         result = subprocess.run(
