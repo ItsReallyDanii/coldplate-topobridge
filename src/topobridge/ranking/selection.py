@@ -29,8 +29,11 @@ from topobridge.ranking.lofo_benchmark import (
     REQUIRED_SOLVER_FIDELITY,
     TOPOBRIDGE_STACK_FEATURES,
     TPMS_SNR_THRESHOLD,
+    check_theta_std_diagnostic_warnings,
     fit_predict_ridge,
     has_all_features,
+    resolve_feature_preset,
+    should_encode_topobridge_stack,
 )
 
 SINGLE_SLICE_FORBIDDEN_FEATURES: tuple[str, ...] = (
@@ -135,10 +138,28 @@ def verify_gate_artifact(
         )
 
     fidelity = gv.get("solver_fidelity")
-    if fidelity != REQUIRED_SOLVER_FIDELITY:
+    if not should_encode_topobridge_stack(fidelity):
         reasons.append(
             f"Gate artifact solver_fidelity='{fidelity}' does not match required "
             f"'{REQUIRED_SOLVER_FIDELITY}'."
+        )
+
+    if "gate_verdict" in gate_artifact and "solver_fidelity" in gate_artifact:
+        outer_fidelity = gate_artifact.get("solver_fidelity")
+        if not should_encode_topobridge_stack(outer_fidelity):
+            reasons.append(
+                f"Benchmark artifact top-level solver_fidelity='{outer_fidelity}' "
+                f"does not match required '{REQUIRED_SOLVER_FIDELITY}'."
+            )
+
+    checks_map = gv.get("checks")
+    if (
+        isinstance(checks_map, dict)
+        and "solver_fidelity_is_navier_stokes_cht" in checks_map
+        and checks_map["solver_fidelity_is_navier_stokes_cht"] is not True
+    ):
+        reasons.append(
+            "Gate artifact check 'solver_fidelity_is_navier_stokes_cht' is not True."
         )
 
     w_vs_3f_raw = gv.get("w_without_minus_with_vs_baseline_3f_k")
@@ -294,14 +315,80 @@ def _rank_primary_physical(
     return ranked, method
 
 
+def _rank_within_family_preset(
+    candidates: Sequence[dict[str, Any]],
+    preset_name: str,
+    preset_features: Sequence[str],
+    *,
+    training_candidates: Sequence[dict[str, Any]] | None = None,
+    alpha: float = 1.0,
+    target_key: str = "hotspot_temp_k",
+    id_key: str = "candidate_id",
+) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """Rank candidates using an optional within-family physical preset.
+
+    Requires zero TopoBridge features. Returns `(None, None)` if no labeled
+    `training_candidates` are provided (caller falls back to primary ranking).
+    """
+    if not has_all_features(candidates, preset_features):
+        raise ValueError(
+            f"All candidates must provide finite features for preset "
+            f"'{preset_name}': {list(preset_features)}"
+        )
+
+    if training_candidates is None or len(training_candidates) < 2:
+        return None, None
+
+    if not has_all_features(training_candidates, preset_features):
+        raise ValueError(
+            f"All training_candidates must provide finite features for preset "
+            f"'{preset_name}': {list(preset_features)}"
+        )
+
+    X_train = np.asarray(
+        [[float(c[f]) for f in preset_features] for c in training_candidates],
+        dtype=np.float64,
+    )
+    y_train = np.asarray(
+        [float(c[target_key]) for c in training_candidates],
+        dtype=np.float64,
+    )
+    X_cand = np.asarray(
+        [[float(c[f]) for f in preset_features] for c in candidates],
+        dtype=np.float64,
+    )
+    scores = fit_predict_ridge(X_train, y_train, X_cand, alpha=alpha)
+    order = sorted(
+        range(len(candidates)),
+        key=lambda i: (
+            float(scores[i]),
+            str(candidates[i].get(id_key, f"cand_{i}")),
+        ),
+    )
+    ranked = [
+        {
+            "rank": rank_idx + 1,
+            "candidate_id": str(candidates[i].get(id_key, f"cand_{i}")),
+            "family": candidates[i].get("family"),
+            "score": float(scores[i]),
+            "score_direction": "lower_is_better",
+            **{feat: float(candidates[i][feat]) for feat in preset_features},
+        }
+        for rank_idx, i in enumerate(order)
+    ]
+    return ranked, f"ridge_{preset_name}_predicted_hotspot_temp_k"
+
+
 def select_candidates(
     candidates: Sequence[dict[str, Any]],
     *,
     gate_artifact: dict[str, Any] | None = None,
     enable_secondary_topobridge: bool = False,
     feature_mode: str = "primary_physical",
+    feature_preset: str = "baseline_3f",
     requested_features: Sequence[str] | None = None,
     training_candidates: Sequence[dict[str, Any]] | None = None,
+    solver_fidelity: str | None = None,
     alpha: float = 1.0,
     target_key: str = "hotspot_temp_k",
     id_key: str = "candidate_id",
@@ -314,9 +401,13 @@ def select_candidates(
     - Always blocks single-slice `theta_std` / `grad_mean` ranking.
     - Always computes primary physical ranking (`wetted_area_cm2`, `porosity`,
       `log10_r_h`) first with zero dependency on TopoBridge outputs.
+    - Supports optional within-family Darcy physical presets
+      (`baseline_3f_plus_log10_d_h_mm`, `baseline_3f_plus_log10_pe_wall`) without
+      altering `PRIMARY_FEATURES`.
     - Secondary multi-slice TopoBridge ranking defaults to DISABLED and only activates
-      when `enable_secondary_topobridge=True` AND `gate_artifact` passes every
-      Navier-Stokes CHT LOFO promotion gate check.
+      when `enable_secondary_topobridge=True`, `solver_fidelity` (when specified) is
+      `'navier_stokes_cht'`, AND `gate_artifact` passes every Navier-Stokes CHT LOFO
+      promotion gate check.
     """
     if not candidates:
         raise ValueError("candidates must be non-empty.")
@@ -327,8 +418,32 @@ def select_candidates(
             "selection workflows."
         )
 
+    preset_name, preset_features = resolve_feature_preset(feature_preset)
+
     if requested_features is not None:
         validate_requested_features(requested_features, is_tpms_workflow=True)
+
+    # Determine effective solver fidelity for diagnostic warning and stack-skip checks
+    artifact_fidelity: str | None = None
+    if isinstance(gate_artifact, dict):
+        gv_raw = gate_artifact.get("gate_verdict", gate_artifact)
+        if isinstance(gv_raw, dict):
+            fid_val = gv_raw.get("solver_fidelity")
+            if isinstance(fid_val, str):
+                artifact_fidelity = fid_val
+    effective_fidelity = (
+        solver_fidelity if solver_fidelity is not None else artifact_fidelity
+    )
+
+    diagnostic_warnings: list[str] = []
+    if requested_features is not None:
+        diagnostic_warnings.extend(
+            check_theta_std_diagnostic_warnings(
+                requested_features,
+                solver_fidelity=effective_fidelity,
+                emit_warning=True,
+            )
+        )
 
     # Step 1: Mandatory primary physical selection (zero TopoBridge dependency)
     primary_ranking, primary_method = _rank_primary_physical(
@@ -339,16 +454,42 @@ def select_candidates(
         id_key=id_key,
     )
 
+    final_ranking = list(primary_ranking)
+    within_family_applied = False
+    within_family_method: str | None = None
+    if preset_name != "baseline_3f":
+        wf_ranking, wf_method = _rank_within_family_preset(
+            candidates,
+            preset_name,
+            preset_features,
+            training_candidates=training_candidates,
+            alpha=alpha,
+            target_key=target_key,
+            id_key=id_key,
+        )
+        if wf_ranking is not None:
+            final_ranking = wf_ranking
+            within_family_applied = True
+            within_family_method = wf_method
+
     # Step 2: Gated secondary multi-slice TopoBridge ranking (disabled by default)
     secondary_applied = False
     secondary_disabled_reasons: list[str] = []
-    final_ranking = list(primary_ranking)
     secondary_method: str | None = None
     secondary_features_used: list[str] = []
+    stack_encoding_skipped = not should_encode_topobridge_stack(effective_fidelity)
 
     if not enable_secondary_topobridge:
         secondary_disabled_reasons.append(
             "Secondary multi-slice TopoBridge ranking defaults to disabled."
+        )
+    elif solver_fidelity is not None and not should_encode_topobridge_stack(
+        solver_fidelity
+    ):
+        secondary_disabled_reasons.append(
+            f"Solver fidelity '{solver_fidelity}' does not satisfy required "
+            f"'{REQUIRED_SOLVER_FIDELITY}' promotion gate; TopoBridge stack "
+            "evaluation skipped."
         )
     else:
         gate_ok, gate_reasons = verify_gate_artifact(gate_artifact)
@@ -396,16 +537,7 @@ def select_candidates(
                     "family": candidates[i].get("family"),
                     "score": float(scores[i]),
                     "score_direction": "lower_is_better",
-                    "wetted_area_cm2": float(candidates[i]["wetted_area_cm2"]),
-                    "porosity": float(candidates[i]["porosity"]),
-                    "log10_r_h": float(candidates[i]["log10_r_h"]),
-                    "tb_stack_theta_std_mean": float(
-                        candidates[i]["tb_stack_theta_std_mean"]
-                    ),
-                    "tb_stack_grad_mean": float(candidates[i]["tb_stack_grad_mean"]),
-                    "tb_stack_trans_ratio_mean": float(
-                        candidates[i]["tb_stack_trans_ratio_mean"]
-                    ),
+                    **{feat: float(candidates[i][feat]) for feat in COMBINED_FEATURES},
                 }
                 for rank_idx, i in enumerate(order)
             ]
@@ -416,14 +548,23 @@ def select_candidates(
     return {
         "schema_version": "1.0.0",
         "selection_schema_id": "topobridge_gated_candidate_selection",
+        "default_selector": "baseline_3f",
+        "feature_preset_used": preset_name,
+        "within_family_preset_applied": within_family_applied,
+        "within_family_ranking_method": within_family_method,
+        "within_family_features_used": (
+            list(preset_features) if within_family_applied else []
+        ),
         "primary_features_used": list(PRIMARY_FEATURES),
         "primary_ranking_method": primary_method,
         "primary_ranking": primary_ranking,
+        "topobridge_stack_encoding_skipped": stack_encoding_skipped,
         "secondary_topobridge_requested": bool(enable_secondary_topobridge),
         "secondary_topobridge_applied": secondary_applied,
         "secondary_ranking_method": secondary_method,
         "secondary_features_used": secondary_features_used,
         "secondary_disabled_reasons": secondary_disabled_reasons,
+        "diagnostic_warnings": diagnostic_warnings,
         "final_ranking": final_ranking,
         "selected_top_candidate_id": final_ranking[0]["candidate_id"],
         "claim_tier": "IMPLEMENTED",
@@ -432,6 +573,9 @@ def select_candidates(
                 "Bridge descriptors are not vortex charges, winding numbers, "
                 "or TopoStream tokens"
             ),
-            "Surrogate-field gains do not satisfy the Navier-Stokes CHT promotion gate",
+            (
+                "Darcy-Weisbach or surrogate-field gains do not satisfy the "
+                "3D Navier-Stokes CHT promotion gate"
+            ),
         ],
     }

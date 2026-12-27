@@ -1,18 +1,25 @@
 """Primary physical candidate selection, LOFO benchmark harness, and promotion gate."""
 
 from topobridge.ranking.lofo_benchmark import (
+    ALIASING_FLOW_ANGLE_FEATURE,
+    BASELINE_3F_PLUS_D_H_FEATURES,
+    BASELINE_3F_PLUS_PE_WALL_FEATURES,
     COMBINED_FEATURES,
     PRIMARY_FEATURES,
     REQUIRED_SOLVER_FIDELITY,
     TOPOBRIDGE_STACK_FEATURES,
     TPMS_SNR_THRESHOLD,
     WETTED_AREA_ONLY_FEATURES,
+    WITHIN_FAMILY_FEATURE_PRESETS,
+    check_theta_std_diagnostic_warnings,
     compute_tpms_slice_snr,
     evaluate_lofo_model,
     evaluate_promotion_gate,
     fit_predict_ridge,
     has_all_features,
+    resolve_feature_preset,
     run_lofo_benchmark,
+    should_encode_topobridge_stack,
     spearman_rho,
 )
 from topobridge.ranking.selection import (
@@ -25,6 +32,9 @@ from topobridge.ranking.selection import (
 )
 
 __all__ = [
+    "ALIASING_FLOW_ANGLE_FEATURE",
+    "BASELINE_3F_PLUS_D_H_FEATURES",
+    "BASELINE_3F_PLUS_PE_WALL_FEATURES",
     "COMBINED_FEATURES",
     "PRIMARY_FEATURES",
     "REQUIRED_SOLVER_FIDELITY",
@@ -32,15 +42,19 @@ __all__ = [
     "TOPOBRIDGE_STACK_FEATURES",
     "TPMS_SNR_THRESHOLD",
     "WETTED_AREA_ONLY_FEATURES",
+    "WITHIN_FAMILY_FEATURE_PRESETS",
     "SingleSliceRankingBlockedError",
     "StandaloneTopoBridgeBlockedError",
+    "check_theta_std_diagnostic_warnings",
     "compute_tpms_slice_snr",
     "evaluate_lofo_model",
     "evaluate_promotion_gate",
     "fit_predict_ridge",
     "has_all_features",
+    "resolve_feature_preset",
     "run_lofo_benchmark",
     "select_candidates",
+    "should_encode_topobridge_stack",
     "spearman_rho",
     "validate_requested_features",
     "verify_gate_artifact",
