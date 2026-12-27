@@ -250,6 +250,8 @@ def evaluate_lofo_model(
 
     Lower `target_key` (hotspot temperature in K) is better.
     """
+    if alpha < 0.0:
+        raise ValueError(f"Regularization alpha must be >= 0.0, got {alpha}")
     if not candidates:
         raise ValueError("candidates must be non-empty.")
 
@@ -260,7 +262,11 @@ def evaluate_lofo_model(
     )
 
     families = [str(c[family_key]) for c in candidates]
-    unique_families = sorted(set(families))
+    family_to_indices: dict[str, list[int]] = {}
+    for idx, fam in enumerate(families):
+        family_to_indices.setdefault(fam, []).append(idx)
+
+    unique_families = sorted(family_to_indices)
     if len(unique_families) < 2:
         raise ValueError(
             f"Strict LOFO evaluation requires at least 2 distinct families, "
@@ -271,34 +277,80 @@ def evaluate_lofo_model(
     y = np.asarray([float(c[target_key]) for c in candidates], dtype=np.float64)
     cand_ids = [str(c.get(id_key, f"cand_{i}")) for i, c in enumerate(candidates)]
 
+    n_total, n_features = X.shape
+    alpha_f = float(alpha)
+
+    # Globally center X and y once before forming sufficient statistics to avoid
+    # catastrophic cancellation when features have large constant offsets.
+    x_global_mean = X.mean(axis=0)
+    y_global_mean = float(y.mean())
+    Xc = X - x_global_mean
+    yc = y - y_global_mean
+
+    sum_X = Xc.sum(axis=0)
+    sum_XX = Xc.T @ Xc
+    sum_y = float(yc.sum())
+    sum_Xy = Xc.T @ yc
+
+    scale_ref = np.maximum(np.diag(sum_XX) / n_total, 1.0)
+    eye_d = np.eye(n_features, dtype=np.float64)
+
     y_pred = np.empty_like(y)
     per_family_regret: dict[str, dict[str, Any]] = {}
 
     for held_out in unique_families:
-        test_mask = np.array([f == held_out for f in families], dtype=bool)
-        train_mask = ~test_mask
+        test_indices = np.asarray(family_to_indices[held_out], dtype=np.intp)
+        n_te = len(test_indices)
+        n_train = n_total - n_te
 
-        preds = fit_predict_ridge(
-            X[train_mask],
-            y[train_mask],
-            X[test_mask],
-            alpha=alpha,
-        )
-        y_pred[test_mask] = preds
+        X_te_c = Xc[test_indices]
+        y_te_c = yc[test_indices]
 
-        test_indices = np.where(test_mask)[0]
+        sum_X_te = X_te_c.sum(axis=0)
+        sum_y_te = float(y_te_c.sum())
+        sum_X_tr = sum_X - sum_X_te
+        sum_y_tr = sum_y - sum_y_te
+
+        mu_tr_c = sum_X_tr / n_train
+        y_mean_tr_c = sum_y_tr / n_train
+        y_mean_tr = y_global_mean + y_mean_tr_c
+
+        cxx = (sum_XX - X_te_c.T @ X_te_c) - np.outer(sum_X_tr, mu_tr_c)
+        cxy = (sum_Xy - X_te_c.T @ y_te_c) - sum_X_tr * y_mean_tr_c
+
+        var_tr = np.maximum(np.diag(cxx) / n_train, 0.0)
+        var_tr = np.where(var_tr <= 1e-12 * scale_ref, 0.0, var_tr)
+        sd = np.sqrt(var_tr)
+        sd_safe = np.where(sd > 0.0, sd, 1.0)
+        inv_sd = np.where(sd > 0.0, 1.0 / sd_safe, 0.0)
+
+        gram = (inv_sd[:, None] * cxx * inv_sd[None, :]) + alpha_f * eye_d
+        rhs = inv_sd * cxy
+
+        if alpha_f == 0.0:
+            weights = np.linalg.lstsq(gram, rhs, rcond=None)[0]
+        else:
+            try:
+                weights = np.linalg.solve(gram, rhs)
+            except np.linalg.LinAlgError:
+                weights = np.linalg.lstsq(gram, rhs, rcond=None)[0]
+
+        Z_te = (X_te_c - mu_tr_c) / sd_safe
+        preds = y_mean_tr + Z_te @ weights
+        y_pred[test_indices] = preds
+
         # Deterministic argmin: tie-break by candidate_id
         best_pred_local = min(
-            range(len(test_indices)),
-            key=lambda k: (float(preds[k]), cand_ids[test_indices[k]]),
+            range(n_te),
+            key=lambda k: (float(preds[k]), cand_ids[int(test_indices[k])]),
         )
         selected_idx = int(test_indices[best_pred_local])
-        best_actual_temp = float(np.min(y[test_mask]))
+        best_actual_temp = float(np.min(y[test_indices]))
         selected_actual_temp = float(y[selected_idx])
         regret_k = max(0.0, selected_actual_temp - best_actual_temp)
 
         per_family_regret[held_out] = {
-            "n_candidates": int(test_mask.sum()),
+            "n_candidates": n_te,
             "selected_candidate_id": cand_ids[selected_idx],
             "selected_predicted_temp_k": float(preds[best_pred_local]),
             "selected_actual_temp_k": selected_actual_temp,

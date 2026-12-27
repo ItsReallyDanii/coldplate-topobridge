@@ -8,7 +8,6 @@ Covers:
 - CLI `python -m topobridge.cli validate` exit codes on valid and tampered bundles
 """
 
-import hashlib
 import json
 import subprocess
 import sys
@@ -18,7 +17,7 @@ import pytest
 from _field_test_helpers import make_uniform_field, write_field_fixture
 
 from topobridge.cli import cmd_run, make_parser
-from topobridge.io.provenance import compute_file_sha256
+from topobridge.io.provenance import compute_bridge_run_sha256, compute_file_sha256
 from topobridge.io.schema_validate import validate_bundle_dir, validate_manifest
 
 
@@ -53,11 +52,8 @@ def _recompute_manifest_hashes(bundle_dir: Path) -> None:
     new_files = {}
     for fname in manifest["files"]:
         new_files[fname] = compute_file_sha256(bundle_dir / fname)
-    h = hashlib.sha256()
-    for fname in sorted(new_files.keys()):
-        h.update(f"{fname}:{new_files[fname]}".encode())
     manifest["files"] = new_files
-    manifest["bridge_run_sha256"] = h.hexdigest()
+    manifest["bridge_run_sha256"] = compute_bridge_run_sha256(new_files)
     manifest_path.write_text(
         json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8"
     )

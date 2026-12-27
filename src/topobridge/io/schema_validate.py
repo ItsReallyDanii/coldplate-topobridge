@@ -3,15 +3,15 @@
 IMPLEMENTED: jsonschema validation for bridge_field_frame and bridge_signature_stream.
 """
 
-import hashlib
 import hmac
 import json
 import math
 from functools import cache
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from topobridge.io.provenance import compute_file_sha256
+from topobridge.io.provenance import compute_bridge_run_sha256, compute_file_sha256
 
 try:
     import jsonschema
@@ -30,8 +30,10 @@ except ImportError:
     _VALIDATION_ERRORS = (OSError, ValueError, TypeError, ImportError)
 
 
-# Schema file locations relative to this module
-_SCHEMA_DIR = (Path(__file__).parent.parent.parent.parent / "schemas").resolve()
+# Packaged schema directory loaded via importlib.resources (overridable in tests)
+_PACKAGED_SCHEMA_DIR = resources.files("topobridge").joinpath("schemas")
+_DEFAULT_SCHEMA_DIR = Path(str(_PACKAGED_SCHEMA_DIR)).resolve()
+_SCHEMA_DIR: Path = _DEFAULT_SCHEMA_DIR
 
 # Artifacts that must be present and hash-verified in manifest["files"]
 _REQUIRED_MANIFEST_FILES = (
@@ -233,7 +235,18 @@ def _is_valid_canonical_signature_record(record: Any) -> bool:
 
 def _load_schema(schema_name: str) -> dict:
     """Load a bridge-local schema by filename (without .schema.json extension)."""
-    schema_path = _SCHEMA_DIR / f"{schema_name}.schema.json"
+    filename = f"{schema_name}.schema.json"
+    schema_dir = Path(_SCHEMA_DIR)
+    if schema_dir.resolve() == _DEFAULT_SCHEMA_DIR:
+        schema_resource = _PACKAGED_SCHEMA_DIR.joinpath(filename)
+        if not schema_resource.is_file():
+            raise FileNotFoundError(
+                f"Schema not found: {schema_resource}\nExpected in: {_SCHEMA_DIR}"
+            )
+        with schema_resource.open("r", encoding="utf-8") as f:
+            return json.load(f)
+
+    schema_path = schema_dir / filename
     if not schema_path.exists():
         raise FileNotFoundError(
             f"Schema not found: {schema_path}\nExpected in: {_SCHEMA_DIR}"
@@ -258,7 +271,7 @@ def _build_validator(schema_path: Path) -> tuple[Any, bool]:
 
 def _get_validator_entry(schema_name: str) -> tuple[Any, bool]:
     """Return cached (validator, is_canonical_sig) for the named bridge schema."""
-    schema_path = _SCHEMA_DIR / f"{schema_name}.schema.json"
+    schema_path = Path(_SCHEMA_DIR) / f"{schema_name}.schema.json"
     return _build_validator(schema_path)
 
 
@@ -384,10 +397,7 @@ def _verify_manifest_integrity(manifest: dict, bundle_dir: Path) -> list[str]:
             f"Invalid bridge_run_sha256 type: {type(expected_run_sha).__name__}"
         )
     elif all_files_hashed:
-        h = hashlib.sha256()
-        for fname in sorted(actual_file_hashes.keys()):
-            h.update(f"{fname}:{actual_file_hashes[fname]}".encode())
-        actual_run_sha = h.hexdigest()
+        actual_run_sha = compute_bridge_run_sha256(actual_file_hashes)
         if not hmac.compare_digest(actual_run_sha, expected_run_sha):
             errors.append(
                 f"bridge_run_sha256 mismatch: "

@@ -35,7 +35,7 @@ _ISFINITE = math.isfinite
 _TRANSVERSE_ABSOLUTE_FLOOR = 1e-6  # m/s (or dimensionless — same field units)
 
 
-@dataclass
+@dataclass(slots=True)
 class SignatureRecord:
     """One spatial cell in the bridge signature stream.
 
@@ -207,32 +207,90 @@ def field_to_signatures(
     records: list[SignatureRecord] = []
 
     if include_records:
-        input_sha = bundle.input_sha256
-        for i in range(ny):
-            for j in range(nx):
-                rec_id = _deterministic_record_id(input_sha, i, j)
-                is_solid = bool(solid_mask[i, j])
-                is_low_sig = bool(low_signal_mask[i, j])
-                mag = float(magnitude_field[i, j])
+        base_hasher = hashlib.sha256(f"{bundle.input_sha256}:".encode())
+        col_bytes = [str(j).encode("ascii") for j in range(nx)]
+        scalar_f64 = (
+            scalar.astype(np.float64, copy=False) if scalar is not None else None
+        )
+        make_record = SignatureRecord
+        append_record = records.append
 
-                theta_val = None if is_solid or is_low_sig else float(theta_field[i, j])
-
-                sc_val = float(scalar[i, j]) if scalar is not None else None
-
-                records.append(
-                    SignatureRecord(
-                        schema_version="1.0.0",
-                        bridge_schema_id="bridge_signature_stream",
-                        record_id=rec_id,
-                        i=i,
-                        j=j,
-                        is_solid=is_solid,
-                        is_low_signal=is_low_sig,
-                        theta_bridge=theta_val,
-                        magnitude=mag,
-                        scalar=sc_val,
+        if scalar_f64 is not None:
+            for i in range(ny):
+                row_hasher = base_hasher.copy()
+                row_hasher.update(f"{i}:".encode("ascii"))
+                row_copy = row_hasher.copy
+                for j, (
+                    j_bytes,
+                    is_solid,
+                    is_low_sig,
+                    mag,
+                    theta_val,
+                    sc_val,
+                ) in enumerate(
+                    zip(
+                        col_bytes,
+                        solid_mask[i].tolist(),
+                        low_signal_mask[i].tolist(),
+                        magnitude_field[i].tolist(),
+                        theta_field[i].tolist(),
+                        scalar_f64[i].tolist(),
+                        strict=True,
                     )
-                )
+                ):
+                    cell_hasher = row_copy()
+                    cell_hasher.update(j_bytes)
+                    append_record(
+                        make_record(
+                            "1.0.0",
+                            "bridge_signature_stream",
+                            cell_hasher.hexdigest()[:16],
+                            i,
+                            j,
+                            is_solid,
+                            is_low_sig,
+                            None if is_solid or is_low_sig else theta_val,
+                            mag,
+                            sc_val,
+                        )
+                    )
+        else:
+            for i in range(ny):
+                row_hasher = base_hasher.copy()
+                row_hasher.update(f"{i}:".encode("ascii"))
+                row_copy = row_hasher.copy
+                for j, (
+                    j_bytes,
+                    is_solid,
+                    is_low_sig,
+                    mag,
+                    theta_val,
+                ) in enumerate(
+                    zip(
+                        col_bytes,
+                        solid_mask[i].tolist(),
+                        low_signal_mask[i].tolist(),
+                        magnitude_field[i].tolist(),
+                        theta_field[i].tolist(),
+                        strict=True,
+                    )
+                ):
+                    cell_hasher = row_copy()
+                    cell_hasher.update(j_bytes)
+                    append_record(
+                        make_record(
+                            "1.0.0",
+                            "bridge_signature_stream",
+                            cell_hasher.hexdigest()[:16],
+                            i,
+                            j,
+                            is_solid,
+                            is_low_sig,
+                            None if is_solid or is_low_sig else theta_val,
+                            mag,
+                            None,
+                        )
+                    )
 
     # Step 5: Summary statistics
     # Only computed over active (non-solid, non-low-signal) pixels
@@ -540,9 +598,3 @@ def encode_field_stack(
         summary=summary,
         stack_sha256=stack_sha256,
     )
-
-
-def _deterministic_record_id(input_sha256: str, i: int, j: int) -> str:
-    """Compute deterministic 16-char hex ID for a spatial record."""
-    h = hashlib.sha256(f"{input_sha256}:{i}:{j}".encode())
-    return h.hexdigest()[:16]
