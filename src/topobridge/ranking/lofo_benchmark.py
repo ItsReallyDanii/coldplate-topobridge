@@ -425,6 +425,134 @@ def _compute_worst_family_regression(
     return float(worst_regression), per_family_delta
 
 
+def _build_promotion_verdict(
+    *,
+    solver_fidelity: str,
+    fidelity_ok: bool,
+    snr_ok: bool,
+    tpms_slice_snr: dict[str, Any] | None,
+    multi_slice_features_available: bool,
+    w_gain_vs_3f: float | None = None,
+    w_gain_vs_area: float | None = None,
+    rho_delta_vs_3f: float | None = None,
+    worst_reg_vs_3f: float | None = None,
+    worst_reg_vs_area: float | None = None,
+    family_delta_vs_3f: dict[str, float] | None = None,
+    family_delta_vs_area: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """Assemble the 8-key checks dictionary and 18-key promotion gate verdict."""
+    checks = {
+        "solver_fidelity_is_navier_stokes_cht": fidelity_ok,
+        "multi_slice_features_available": multi_slice_features_available,
+        "w_gain_vs_baseline_3f_positive": (
+            w_gain_vs_3f is not None and w_gain_vs_3f > 0.0
+        ),
+        "w_gain_vs_wetted_area_positive": (
+            w_gain_vs_area is not None and w_gain_vs_area > 0.0
+        ),
+        "spearman_rho_improved_vs_baseline_3f": (
+            rho_delta_vs_3f is not None and rho_delta_vs_3f > 0.0
+        ),
+        "zero_worst_family_regression_vs_baseline_3f": (
+            worst_reg_vs_3f is not None and worst_reg_vs_3f <= _REGRESSION_TOLERANCE_K
+        ),
+        "zero_worst_family_regression_vs_wetted_area": (
+            worst_reg_vs_area is not None
+            and worst_reg_vs_area <= _REGRESSION_TOLERANCE_K
+        ),
+        "tpms_slice_snr_exceeds_1": snr_ok,
+    }
+
+    if not multi_slice_features_available:
+        failed_reasons = [
+            (
+                f"Solver fidelity '{solver_fidelity}' does not satisfy required "
+                f"'{REQUIRED_SOLVER_FIDELITY}' promotion gate."
+                if name == "solver_fidelity_is_navier_stokes_cht"
+                else f"Check '{name}' failed."
+            )
+            for name, passed in checks.items()
+            if not passed
+        ]
+    else:
+        failed_reasons = []
+        if not checks["solver_fidelity_is_navier_stokes_cht"]:
+            failed_reasons.append(
+                f"Solver fidelity '{solver_fidelity}' does not satisfy required "
+                f"'{REQUIRED_SOLVER_FIDELITY}' promotion gate."
+            )
+        if not checks["w_gain_vs_baseline_3f_positive"]:
+            failed_reasons.append(
+                "W(without) - W(with) vs 3-feature baseline must be > 0.0 K, "
+                f"got {w_gain_vs_3f:.6f} K."
+            )
+        if not checks["w_gain_vs_wetted_area_positive"]:
+            failed_reasons.append(
+                "W(without) - W(with) vs wetted_area_cm2 alone must be > 0.0 K, "
+                f"got {w_gain_vs_area:.6f} K."
+            )
+        if not checks["spearman_rho_improved_vs_baseline_3f"]:
+            failed_reasons.append(
+                "LOFO Spearman rho must improve over 3-feature baseline, "
+                f"got delta {rho_delta_vs_3f:.6f}."
+            )
+        if not checks["zero_worst_family_regression_vs_baseline_3f"]:
+            failed_reasons.append(
+                "Worst-family regression vs 3-feature baseline must be 0.0 K, "
+                f"got {worst_reg_vs_3f:.6f} K."
+            )
+        if not checks["zero_worst_family_regression_vs_wetted_area"]:
+            failed_reasons.append(
+                "Worst-family regression vs wetted_area_cm2 alone must be 0.0 K, "
+                f"got {worst_reg_vs_area:.6f} K."
+            )
+        if not checks["tpms_slice_snr_exceeds_1"]:
+            snr_theta = (
+                tpms_slice_snr.get("theta_std_snr")
+                if tpms_slice_snr is not None
+                else None
+            )
+            snr_grad = (
+                tpms_slice_snr.get("grad_mean_snr")
+                if tpms_slice_snr is not None
+                else None
+            )
+            failed_reasons.append(
+                f"TPMS slice-to-slice SNR must exceed {TPMS_SNR_THRESHOLD} for both "
+                f"theta_std and grad_mean "
+                f"(got theta_std_snr={snr_theta}, grad_mean_snr={snr_grad}); "
+                "angle descriptors remain disabled for TPMS ranking."
+            )
+
+    gate_passed = bool(fidelity_ok and snr_ok and all(checks.values()))
+    secondary_ranking_enabled = bool(gate_passed and fidelity_ok and snr_ok)
+    promotion_status = "PROMOTION_ALLOWED" if gate_passed else "PROMOTION_BLOCKED"
+    return {
+        "schema_version": "1.0.0",
+        "verdict": "PASS" if gate_passed else "FAIL",
+        "promotion_status": promotion_status,
+        "gate_passed": gate_passed,
+        "secondary_ranking_enabled": secondary_ranking_enabled,
+        "tpms_angle_descriptors_enabled": bool(gate_passed and snr_ok),
+        "solver_fidelity": solver_fidelity,
+        "required_solver_fidelity": REQUIRED_SOLVER_FIDELITY,
+        "w_without_minus_with_vs_baseline_3f_k": w_gain_vs_3f,
+        "w_without_minus_with_vs_wetted_area_k": w_gain_vs_area,
+        "spearman_rho_delta_vs_baseline_3f": rho_delta_vs_3f,
+        "worst_family_regression_vs_baseline_3f_k": worst_reg_vs_3f,
+        "worst_family_regression_vs_wetted_area_k": worst_reg_vs_area,
+        "per_family_delta_vs_baseline_3f_k": (
+            {} if family_delta_vs_3f is None else family_delta_vs_3f
+        ),
+        "per_family_delta_vs_wetted_area_k": (
+            {} if family_delta_vs_area is None else family_delta_vs_area
+        ),
+        "tpms_slice_snr": tpms_slice_snr,
+        "checks": checks,
+        "failed_reasons": failed_reasons,
+    }
+
+
 def evaluate_promotion_gate(
     *,
     solver_fidelity: str,
@@ -464,46 +592,13 @@ def evaluate_promotion_gate(
             )
 
     if combined_report is None:
-        checks = {
-            "solver_fidelity_is_navier_stokes_cht": fidelity_ok,
-            "multi_slice_features_available": False,
-            "w_gain_vs_baseline_3f_positive": False,
-            "w_gain_vs_wetted_area_positive": False,
-            "spearman_rho_improved_vs_baseline_3f": False,
-            "zero_worst_family_regression_vs_baseline_3f": False,
-            "zero_worst_family_regression_vs_wetted_area": False,
-            "tpms_slice_snr_exceeds_1": snr_ok,
-        }
-        failed_reasons: list[str] = []
-        for name, passed in checks.items():
-            if not passed:
-                if name == "solver_fidelity_is_navier_stokes_cht":
-                    failed_reasons.append(
-                        f"Solver fidelity '{solver_fidelity}' does not satisfy "
-                        f"required '{REQUIRED_SOLVER_FIDELITY}' promotion gate."
-                    )
-                else:
-                    failed_reasons.append(f"Check '{name}' failed.")
-        return {
-            "schema_version": "1.0.0",
-            "verdict": "FAIL",
-            "promotion_status": "PROMOTION_BLOCKED",
-            "gate_passed": False,
-            "secondary_ranking_enabled": False,
-            "tpms_angle_descriptors_enabled": False,
-            "solver_fidelity": solver_fidelity,
-            "required_solver_fidelity": REQUIRED_SOLVER_FIDELITY,
-            "w_without_minus_with_vs_baseline_3f_k": None,
-            "w_without_minus_with_vs_wetted_area_k": None,
-            "spearman_rho_delta_vs_baseline_3f": None,
-            "worst_family_regression_vs_baseline_3f_k": None,
-            "worst_family_regression_vs_wetted_area_k": None,
-            "per_family_delta_vs_baseline_3f_k": {},
-            "per_family_delta_vs_wetted_area_k": {},
-            "tpms_slice_snr": tpms_slice_snr,
-            "checks": checks,
-            "failed_reasons": failed_reasons,
-        }
+        return _build_promotion_verdict(
+            solver_fidelity=solver_fidelity,
+            fidelity_ok=fidelity_ok,
+            snr_ok=snr_ok,
+            tpms_slice_snr=tpms_slice_snr,
+            multi_slice_features_available=False,
+        )
 
     w_gain_vs_3f = float(
         baseline_3f_report["w_mean_family_regret_k"]
@@ -523,83 +618,20 @@ def evaluate_promotion_gate(
         wetted_area_report, combined_report
     )
 
-    checks = {
-        "solver_fidelity_is_navier_stokes_cht": fidelity_ok,
-        "multi_slice_features_available": True,
-        "w_gain_vs_baseline_3f_positive": w_gain_vs_3f > 0.0,
-        "w_gain_vs_wetted_area_positive": w_gain_vs_area > 0.0,
-        "spearman_rho_improved_vs_baseline_3f": rho_delta_vs_3f > 0.0,
-        "zero_worst_family_regression_vs_baseline_3f": (
-            worst_reg_vs_3f <= _REGRESSION_TOLERANCE_K
-        ),
-        "zero_worst_family_regression_vs_wetted_area": (
-            worst_reg_vs_area <= _REGRESSION_TOLERANCE_K
-        ),
-        "tpms_slice_snr_exceeds_1": snr_ok,
-    }
-
-    failed_reasons: list[str] = []
-    if not checks["solver_fidelity_is_navier_stokes_cht"]:
-        failed_reasons.append(
-            f"Solver fidelity '{solver_fidelity}' does not satisfy required "
-            f"'{REQUIRED_SOLVER_FIDELITY}' promotion gate."
-        )
-    if not checks["w_gain_vs_baseline_3f_positive"]:
-        failed_reasons.append(
-            "W(without) - W(with) vs 3-feature baseline must be > 0.0 K, "
-            f"got {w_gain_vs_3f:.6f} K."
-        )
-    if not checks["w_gain_vs_wetted_area_positive"]:
-        failed_reasons.append(
-            "W(without) - W(with) vs wetted_area_cm2 alone must be > 0.0 K, "
-            f"got {w_gain_vs_area:.6f} K."
-        )
-    if not checks["spearman_rho_improved_vs_baseline_3f"]:
-        failed_reasons.append(
-            "LOFO Spearman rho must improve over 3-feature baseline, "
-            f"got delta {rho_delta_vs_3f:.6f}."
-        )
-    if not checks["zero_worst_family_regression_vs_baseline_3f"]:
-        failed_reasons.append(
-            "Worst-family regression vs 3-feature baseline must be 0.0 K, "
-            f"got {worst_reg_vs_3f:.6f} K."
-        )
-    if not checks["zero_worst_family_regression_vs_wetted_area"]:
-        failed_reasons.append(
-            "Worst-family regression vs wetted_area_cm2 alone must be 0.0 K, "
-            f"got {worst_reg_vs_area:.6f} K."
-        )
-    if not checks["tpms_slice_snr_exceeds_1"]:
-        failed_reasons.append(
-            f"TPMS slice-to-slice SNR must exceed {TPMS_SNR_THRESHOLD} for both "
-            f"theta_std and grad_mean "
-            f"(got theta_std_snr={snr_theta}, grad_mean_snr={snr_grad}); "
-            "angle descriptors remain disabled for TPMS ranking."
-        )
-
-    gate_passed = bool(fidelity_ok and snr_ok and all(checks.values()))
-    secondary_ranking_enabled = bool(gate_passed and fidelity_ok and snr_ok)
-    promotion_status = "PROMOTION_ALLOWED" if gate_passed else "PROMOTION_BLOCKED"
-    return {
-        "schema_version": "1.0.0",
-        "verdict": "PASS" if gate_passed else "FAIL",
-        "promotion_status": promotion_status,
-        "gate_passed": gate_passed,
-        "secondary_ranking_enabled": secondary_ranking_enabled,
-        "tpms_angle_descriptors_enabled": bool(gate_passed and snr_ok),
-        "solver_fidelity": solver_fidelity,
-        "required_solver_fidelity": REQUIRED_SOLVER_FIDELITY,
-        "w_without_minus_with_vs_baseline_3f_k": w_gain_vs_3f,
-        "w_without_minus_with_vs_wetted_area_k": w_gain_vs_area,
-        "spearman_rho_delta_vs_baseline_3f": rho_delta_vs_3f,
-        "worst_family_regression_vs_baseline_3f_k": worst_reg_vs_3f,
-        "worst_family_regression_vs_wetted_area_k": worst_reg_vs_area,
-        "per_family_delta_vs_baseline_3f_k": family_delta_vs_3f,
-        "per_family_delta_vs_wetted_area_k": family_delta_vs_area,
-        "tpms_slice_snr": tpms_slice_snr,
-        "checks": checks,
-        "failed_reasons": failed_reasons,
-    }
+    return _build_promotion_verdict(
+        solver_fidelity=solver_fidelity,
+        fidelity_ok=fidelity_ok,
+        snr_ok=snr_ok,
+        tpms_slice_snr=tpms_slice_snr,
+        multi_slice_features_available=True,
+        w_gain_vs_3f=w_gain_vs_3f,
+        w_gain_vs_area=w_gain_vs_area,
+        rho_delta_vs_3f=rho_delta_vs_3f,
+        worst_reg_vs_3f=worst_reg_vs_3f,
+        worst_reg_vs_area=worst_reg_vs_area,
+        family_delta_vs_3f=family_delta_vs_3f,
+        family_delta_vs_area=family_delta_vs_area,
+    )
 
 
 def run_lofo_benchmark(

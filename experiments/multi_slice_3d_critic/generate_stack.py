@@ -26,7 +26,6 @@ from _common import (
     DOMAIN_Y_MAX,
     DOMAIN_Y_MIN,
     STRAIGHT_CHANNEL_HEIGHT,
-    _ZIP_TIMESTAMP,
     _get_repo_git_sha,
     _make_cell_centered_grid,
     _variable_height_channel_streamfunction,
@@ -760,11 +759,9 @@ def _format_rows(artifacts: Iterable[StackArtifact]) -> list[str]:
     rows = []
     for artifact in artifacts:
         rows.append(
-            (
-                f"{artifact.case_id}: {artifact.provenance_class} | "
-                f"{artifact.geometry_case} | slices={len(artifact.slice_artifacts)} | "
-                f"{artifact.manifest_path}"
-            )
+            f"{artifact.case_id}: {artifact.provenance_class} | "
+            f"{artifact.geometry_case} | slices={len(artifact.slice_artifacts)} | "
+            f"{artifact.manifest_path}"
         )
     return rows
 

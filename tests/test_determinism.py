@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
+from _field_test_helpers import write_field_fixture
 
 from topobridge.adapters.coldplate_field_loader import load_field_bundle
 from topobridge.encode.field_to_signature import field_to_signatures
@@ -28,29 +29,19 @@ def _write_test_field(tmp_path: Path, seed: int = 42) -> Path:
     solid_mask[0:2, :] = 1  # top 2 rows solid
     solid_mask[14:, :] = 1  # bottom 2 rows solid
 
-    npz_path = tmp_path / "det_field.npz"
-    np.savez(str(npz_path), u=u, v=v, solid_mask=solid_mask)
-
-    meta_path = tmp_path / "det_field.meta.json"
-    with open(meta_path, "w") as f:
-        json.dump(
-            {
-                "schema_version": "1.0.0",
-                "source_repo": "test_determinism",
-                "source_stage": "test",
-                "source_artifact": "det_field.npz",
-                "source_commit": "deadbeef",
-                "preprocessing": [],
-                "grid_nx": nx,
-                "grid_ny": ny,
-                "grid_dx": None,
-                "grid_dy": None,
-                "field_frozen_at": "2026-03-10T17:00:00Z",
-            },
-            f,
-        )
-
-    return npz_path
+    return write_field_fixture(
+        tmp_path,
+        u,
+        v,
+        solid_mask,
+        stem="det_field",
+        source_repo="test_determinism",
+        source_stage="test",
+        source_artifact="det_field.npz",
+        source_commit="deadbeef",
+        preprocessing=[],
+        field_frozen_at="2026-03-10T17:00:00Z",
+    )
 
 
 def _run_and_collect_hashes(npz_path: Path) -> dict:

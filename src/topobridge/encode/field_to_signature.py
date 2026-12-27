@@ -10,7 +10,9 @@ See GUARDRAILS.md and docs/UNCERTAINTIES.md for what is and is not claimed.
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass
+import math
+import re
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -19,6 +21,10 @@ from topobridge.adapters.coldplate_field_loader import FieldBundle
 
 # Default low-signal threshold as fraction of max magnitude
 _DEFAULT_LOW_SIGNAL_FRACTION = 0.01
+
+# Fast-path guard for plain JSON strings: ASCII with no control chars, '"', or '\'.
+_UNSAFE_JSON_ASCII_SEARCH = re.compile(r'[\x00-\x1f\x7f"\\]').search
+_ISFINITE = math.isfinite
 
 # Absolute floor: if max transverse magnitude is below this value, the
 # angle field is undefined because atan2(~0, ~0) produces arbitrary
@@ -48,7 +54,79 @@ class SignatureRecord:
     scalar: float | None  # None if no scalar provided
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return {
+            "bridge_schema_id": self.bridge_schema_id,
+            "i": self.i,
+            "is_low_signal": self.is_low_signal,
+            "is_solid": self.is_solid,
+            "j": self.j,
+            "magnitude": self.magnitude,
+            "record_id": self.record_id,
+            "scalar": self.scalar,
+            "schema_version": self.schema_version,
+            "theta_bridge": self.theta_bridge,
+        }
+
+    def to_json_line(self) -> str:
+        """Serialize to a canonical sorted-key JSON string matching json.dumps().
+
+        Uses a guarded direct f-string fast path for plain ASCII strings and
+        finite primitive numbers, falling back to ``json.dumps(self.to_dict(),
+        sort_keys=True)`` for any value requiring escaping or special handling.
+        """
+        bridge_schema_id = self.bridge_schema_id
+        record_id = self.record_id
+        schema_version = self.schema_version
+        i = self.i
+        j = self.j
+        is_low_signal = self.is_low_signal
+        is_solid = self.is_solid
+        magnitude = self.magnitude
+        scalar = self.scalar
+        theta_bridge = self.theta_bridge
+
+        if (
+            type(bridge_schema_id) is str
+            and type(record_id) is str
+            and type(schema_version) is str
+            and bridge_schema_id.isascii()
+            and record_id.isascii()
+            and schema_version.isascii()
+            and _UNSAFE_JSON_ASCII_SEARCH(bridge_schema_id) is None
+            and _UNSAFE_JSON_ASCII_SEARCH(record_id) is None
+            and _UNSAFE_JSON_ASCII_SEARCH(schema_version) is None
+            and type(i) is int
+            and type(j) is int
+            and type(is_low_signal) is bool
+            and type(is_solid) is bool
+            and (
+                (type(magnitude) is float and _ISFINITE(magnitude))
+                or type(magnitude) is int
+            )
+            and (
+                scalar is None
+                or (type(scalar) is float and _ISFINITE(scalar))
+                or type(scalar) is int
+            )
+            and (
+                theta_bridge is None
+                or (type(theta_bridge) is float and _ISFINITE(theta_bridge))
+                or type(theta_bridge) is int
+            )
+        ):
+            return (
+                f'{{"bridge_schema_id": "{bridge_schema_id}", '
+                f'"i": {i}, '
+                f'"is_low_signal": {"true" if is_low_signal else "false"}, '
+                f'"is_solid": {"true" if is_solid else "false"}, '
+                f'"j": {j}, '
+                f'"magnitude": {magnitude}, '
+                f'"record_id": "{record_id}", '
+                f'"scalar": {"null" if scalar is None else scalar}, '
+                f'"schema_version": "{schema_version}", '
+                f'"theta_bridge": {"null" if theta_bridge is None else theta_bridge}}}'
+            )
+        return json.dumps(self.to_dict(), sort_keys=True)
 
 
 @dataclass

@@ -5,12 +5,35 @@ with deterministic JSON formatting (indent=2, sort_keys=True, UTF-8).
 """
 
 import json
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 from topobridge.adapters.coldplate_field_loader import FieldBundle
-from topobridge.encode.field_to_signature import EncoderOutput
+from topobridge.encode.field_to_signature import EncoderOutput, SignatureRecord
 from topobridge.io.provenance import build_manifest, build_run_provenance
+
+_SIGNATURES_CHUNK_SIZE = 4096
+
+
+def write_signatures_jsonl(
+    path: str | Path,
+    records: Iterable[SignatureRecord],
+    *,
+    chunk_size: int = _SIGNATURES_CHUNK_SIZE,
+) -> None:
+    """Write SignatureRecord entries to a UTF-8 JSONL file in chunks."""
+    if chunk_size <= 0:
+        raise ValueError(f"chunk_size must be positive, got {chunk_size}")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        chunk: list[str] = []
+        for rec in records:
+            chunk.append(rec.to_json_line())
+            if len(chunk) >= chunk_size:
+                f.write("\n".join(chunk) + "\n")
+                chunk.clear()
+        if chunk:
+            f.write("\n".join(chunk) + "\n")
 
 
 def write_artifact_bundle(
@@ -72,11 +95,7 @@ def write_artifact_bundle(
     with open(output_dir / "field_contract.json", "w", encoding="utf-8") as f:
         json.dump(field_contract, f, indent=2, sort_keys=True)
 
-    with open(output_dir / "signatures.jsonl", "w", encoding="utf-8") as f:
-        f.writelines(
-            json.dumps(rec.to_dict(), sort_keys=True) + "\n"
-            for rec in encoder_output.records
-        )
+    write_signatures_jsonl(output_dir / "signatures.jsonl", encoder_output.records)
 
     with open(output_dir / "summary.json", "w", encoding="utf-8") as f:
         json.dump(encoder_output.summary, f, indent=2, sort_keys=True)

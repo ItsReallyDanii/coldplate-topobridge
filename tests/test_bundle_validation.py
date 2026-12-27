@@ -14,8 +14,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-import numpy as np
 import pytest
+from _field_test_helpers import make_uniform_field, write_field_fixture
 
 from topobridge.cli import cmd_run, make_parser
 from topobridge.io.provenance import compute_file_sha256
@@ -24,28 +24,19 @@ from topobridge.io.schema_validate import validate_bundle_dir, validate_manifest
 
 def _generate_valid_bundle(tmp_path: Path, ny: int = 4, nx: int = 4) -> Path:
     """Create a synthetic .npz + .meta.json and run `topobridge run` for a bundle."""
-    u = np.ones((ny, nx), dtype=np.float64)
-    v = np.zeros((ny, nx), dtype=np.float64)
-    solid_mask = np.zeros((ny, nx), dtype=np.uint8)
-
-    npz_path = tmp_path / "synthetic_field.npz"
-    np.savez(str(npz_path), u=u, v=v, solid_mask=solid_mask)
-
-    meta = {
-        "schema_version": "1.0.0",
-        "source_repo": "test_repo",
-        "source_stage": "stage1_test",
-        "source_artifact": "synthetic_field.npz",
-        "source_commit": None,
-        "preprocessing": [],
-        "grid_nx": nx,
-        "grid_ny": ny,
-        "grid_dx": None,
-        "grid_dy": None,
-        "field_frozen_at": "2026-03-10T17:00:00Z",
-    }
-    meta_path = tmp_path / "synthetic_field.meta.json"
-    meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True), encoding="utf-8")
+    u, v, solid_mask = make_uniform_field(ny=ny, nx=nx)
+    npz_path = write_field_fixture(
+        tmp_path,
+        u,
+        v,
+        solid_mask,
+        stem="synthetic_field",
+        source_repo="test_repo",
+        source_stage="stage1_test",
+        source_artifact="synthetic_field.npz",
+        preprocessing=[],
+        field_frozen_at="2026-03-10T17:00:00Z",
+    )
 
     bundle_dir = tmp_path / "bundle"
     parser = make_parser()
