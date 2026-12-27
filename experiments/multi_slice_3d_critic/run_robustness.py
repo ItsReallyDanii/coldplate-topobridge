@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import argparse
-import json
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, List
 
+EXPERIMENTS_ROOT = Path(__file__).resolve().parents[1]
+if str(EXPERIMENTS_ROOT) not in sys.path:
+    sys.path.insert(0, str(EXPERIMENTS_ROOT))
+
+from _common import _write_json
 from extract_descriptors import DEFAULT_LOW_SIGNAL_THRESHOLD
 from generate_stack import (
     DEFAULT_NX,
@@ -412,12 +417,6 @@ def _token_changes(
                 "observed_only": sorted(observed_set - baseline_set),
             }
     return changes
-
-
-def _write_json(path: Path, payload: Dict[str, object]) -> None:
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(payload, handle, indent=2, sort_keys=True)
-        handle.write("\n")
 
 
 def _format_cli_rows(summary: Dict[str, object]) -> Iterable[str]:
