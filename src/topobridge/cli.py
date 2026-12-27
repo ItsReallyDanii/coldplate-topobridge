@@ -3,10 +3,13 @@
 Usage:
     python -m topobridge.cli run <artifact.npz> --output <dir> [options]
     python -m topobridge.cli validate <output_dir_or_manifest.json>
-    python -m topobridge.cli stage4 <velocity_field.npz> <provenance.json> --output <dir> [options]
-    python -m topobridge.cli stack --velocity-field <vel.npz> --provenance <prov.json> --output <dir> [options]
+    python -m topobridge.cli stage4 <velocity_field.npz> <provenance.json> \
+        --output <dir> [options]
+    python -m topobridge.cli stack --velocity-field <vel.npz> \
+        --provenance <prov.json> --output <dir> [options]
     python -m topobridge.cli benchmark <dataset.json> --output <report.json> [options]
-    python -m topobridge.cli select <candidates.json> --output <selection.json> [options]
+    python -m topobridge.cli select <candidates.json> \
+        --output <selection.json> [options]
 
 IMPLEMENTED: run + validate + stage4 + stack + benchmark + select subcommands.
 NOT_PROVEN: any physical interpretation of outputs.
@@ -20,17 +23,17 @@ from pathlib import Path
 
 from topobridge.adapters.coldplate_field_loader import load_field_bundle
 from topobridge.adapters.stage4_velocity_adapter import (
+    Stage4SliceConfig,
     load_stage4_field_bundle,
     load_stage4_field_stack,
-    Stage4SliceConfig,
 )
-from topobridge.encode.field_to_signature import field_to_signatures, encode_field_stack
+from topobridge.encode.field_to_signature import encode_field_stack, field_to_signatures
 from topobridge.io.bundle_writer import write_artifact_bundle
-from topobridge.io.schema_validate import validate_bundle_dir
 from topobridge.io.provenance import (
     build_run_provenance,
     compute_file_sha256,
 )
+from topobridge.io.schema_validate import validate_bundle_dir
 from topobridge.ranking import (
     SingleSliceRankingBlockedError,
     StandaloneTopoBridgeBlockedError,
@@ -62,12 +65,17 @@ def cmd_run(args) -> int:
         print(f"ESCALATE: Field loading failed: {e}", file=sys.stderr)
         return 1
 
-    print(f"[bridge:run] Loaded field: shape={bundle.shape}, sha256={bundle.input_sha256[:12]}...")
+    print(
+        f"[bridge:run] Loaded field: shape={bundle.shape}, "
+        f"sha256={bundle.input_sha256[:12]}..."
+    )
 
     # Step 2: Encode to signature stream
     try:
-        encoder_output = field_to_signatures(bundle, low_signal_threshold_fraction=threshold)
-    except Exception as e:
+        encoder_output = field_to_signatures(
+            bundle, low_signal_threshold_fraction=threshold
+        )
+    except (ValueError, TypeError, RuntimeError) as e:
         print(f"ESCALATE: Encoding failed: {e}", file=sys.stderr)
         return 1
 
@@ -126,7 +134,6 @@ def cmd_validate(args) -> int:
         return 1
 
 
-
 def cmd_stage4(args) -> int:
     """Run bridge pipeline on a Stage 4 coldplate-design-engine velocity artifact.
 
@@ -170,8 +177,10 @@ def cmd_stage4(args) -> int:
 
     # Step 2: Encode
     try:
-        encoder_output = field_to_signatures(bundle, low_signal_threshold_fraction=args.low_signal_threshold)
-    except Exception as e:
+        encoder_output = field_to_signatures(
+            bundle, low_signal_threshold_fraction=args.low_signal_threshold
+        )
+    except (ValueError, TypeError, RuntimeError) as e:
         print(f"ESCALATE: Encoding failed: {e}", file=sys.stderr)
         return 1
 
@@ -208,7 +217,8 @@ def cmd_stack(args) -> int:
     """Deterministically encode and aggregate an axial stack of 2D cross-section slices.
 
     Supports either:
-      - Stage 4 3D velocity_field.npz + provenance.json (--velocity-field + --provenance), OR
+      - Stage 4 3D velocity_field.npz + provenance.json
+        (--velocity-field + --provenance), OR
       - Explicit list of 2D field .npz artifacts (--artifacts).
 
     Writes stack_summary.json, slice_summaries.json, and manifest.json with provenance.
@@ -220,7 +230,9 @@ def cmd_stack(args) -> int:
     try:
         if args.velocity_field:
             if not args.provenance:
-                raise ValueError("--provenance is required when --velocity-field is provided.")
+                raise ValueError(
+                    "--provenance is required when --velocity-field is provided."
+                )
             bundles, resolved_indices = load_stage4_field_stack(
                 velocity_field_path=args.velocity_field,
                 provenance_path=args.provenance,
@@ -231,9 +243,13 @@ def cmd_stack(args) -> int:
                 include_axial_as_scalar=args.include_axial_scalar,
             )
         elif args.artifacts:
-            bundles = [load_field_bundle(str(Path(p).resolve())) for p in args.artifacts]
+            bundles = [
+                load_field_bundle(str(Path(p).resolve())) for p in args.artifacts
+            ]
             resolved_indices = (
-                slice_indices if slice_indices is not None else list(range(len(bundles)))
+                slice_indices
+                if slice_indices is not None
+                else list(range(len(bundles)))
             )
         else:
             raise ValueError(
@@ -272,10 +288,10 @@ def cmd_stack(args) -> int:
         source_stage=first_bundle.provenance.source_stage,
         source_artifact=first_bundle.provenance.source_artifact,
         source_commit=first_bundle.provenance.source_commit,
-        preprocessing=list(first_bundle.provenance.preprocessing)
-        + [
+        preprocessing=[
+            *first_bundle.provenance.preprocessing,
             f"multi_slice_stack_aggregation:axis={stack_output.slice_axis},"
-            f"indices={stack_output.slice_indices}"
+            f"indices={stack_output.slice_indices}",
         ],
         grid_shape=first_bundle.shape,
         low_signal_threshold=float(args.low_signal_threshold),
@@ -287,7 +303,7 @@ def cmd_stack(args) -> int:
     }
     h = hashlib.sha256()
     for fname in sorted(file_hashes.keys()):
-        h.update(f"{fname}:{file_hashes[fname]}".encode("utf-8"))
+        h.update(f"{fname}:{file_hashes[fname]}".encode())
 
     manifest = {
         "schema_version": "1.0.0",
@@ -319,14 +335,14 @@ def cmd_stack(args) -> int:
 
 
 def cmd_benchmark(args) -> int:
-    """Run the strict LOFO benchmark harness and emit a machine-readable gate verdict."""
+    """Run the strict LOFO benchmark harness and emit a machine-readable verdict."""
     dataset_path = Path(args.dataset).resolve()
     if not dataset_path.exists():
         print(f"Error: dataset not found: {dataset_path}", file=sys.stderr)
         return 1
 
     try:
-        with open(dataset_path, "r", encoding="utf-8") as f:
+        with open(dataset_path, encoding="utf-8") as f:
             payload = json.load(f)
         if isinstance(payload, list):
             candidates = payload
@@ -334,10 +350,15 @@ def cmd_benchmark(args) -> int:
             tpms_snr = None
         elif isinstance(payload, dict):
             candidates = payload["candidates"]
-            solver_fidelity = args.solver_fidelity or payload.get("solver_fidelity", "surrogate")
+            solver_fidelity = args.solver_fidelity or payload.get(
+                "solver_fidelity", "surrogate"
+            )
             tpms_snr = payload.get("tpms_slice_snr")
         else:
-            raise ValueError("Dataset JSON must be a list of candidates or an object with 'candidates'.")
+            raise ValueError(
+                "Dataset JSON must be a list of candidates or an object "
+                "with 'candidates'."
+            )
 
         report = run_lofo_benchmark(
             candidates,
@@ -348,7 +369,7 @@ def cmd_benchmark(args) -> int:
             tpms_slice_snr=tpms_snr,
             include_standalone_diagnostic=args.include_standalone_diagnostic,
         )
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
         print(f"ESCALATE: LOFO benchmark failed: {e}", file=sys.stderr)
         return 1
 
@@ -369,30 +390,34 @@ def cmd_benchmark(args) -> int:
 
 
 def _reject_non_standard_json_constant(constant: str) -> None:
-    raise ValueError(f"Non-standard JSON constant not allowed in gate artifact: {constant}")
+    raise ValueError(
+        f"Non-standard JSON constant not allowed in gate artifact: {constant}"
+    )
 
 
 def cmd_select(args) -> int:
-    """Run primary physical candidate selection with optional gated multi-slice secondary ranking."""
+    """Run primary physical selection with optional gated multi-slice ranking."""
     candidates_path = Path(args.candidates).resolve()
     if not candidates_path.exists():
         print(f"Error: candidates file not found: {candidates_path}", file=sys.stderr)
         return 1
 
     try:
-        with open(candidates_path, "r", encoding="utf-8") as f:
+        with open(candidates_path, encoding="utf-8") as f:
             payload = json.load(f)
         candidates = payload["candidates"] if isinstance(payload, dict) else payload
 
         training_candidates = None
         if args.training_candidates:
-            with open(Path(args.training_candidates).resolve(), "r", encoding="utf-8") as f:
+            with open(Path(args.training_candidates).resolve(), encoding="utf-8") as f:
                 t_payload = json.load(f)
-            training_candidates = t_payload["candidates"] if isinstance(t_payload, dict) else t_payload
+            training_candidates = (
+                t_payload["candidates"] if isinstance(t_payload, dict) else t_payload
+            )
 
         gate_artifact = None
         if args.gate_artifact:
-            with open(Path(args.gate_artifact).resolve(), "r", encoding="utf-8") as f:
+            with open(Path(args.gate_artifact).resolve(), encoding="utf-8") as f:
                 gate_artifact = json.load(
                     f,
                     parse_constant=_reject_non_standard_json_constant,
@@ -416,7 +441,7 @@ def cmd_select(args) -> int:
     except (StandaloneTopoBridgeBlockedError, SingleSliceRankingBlockedError) as e:
         print(f"BLOCKED: {e}", file=sys.stderr)
         return 2
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
         print(f"ESCALATE: Candidate selection failed: {e}", file=sys.stderr)
         return 1
 
@@ -451,17 +476,22 @@ def make_parser() -> argparse.ArgumentParser:
     run_p = sub.add_parser("run", help="Run bridge pipeline on a field artifact")
     run_p.add_argument("artifact", help="Path to .npz field artifact")
     run_p.add_argument(
-        "--output", "-o", required=True,
-        help="Output directory for artifact bundle"
+        "--output", "-o", required=True, help="Output directory for artifact bundle"
     )
     run_p.add_argument(
-        "--sidecar", default=None,
-        help="Path to .meta.json provenance sidecar (default: auto-detected)"
+        "--sidecar",
+        default=None,
+        help="Path to .meta.json provenance sidecar (default: auto-detected)",
     )
     run_p.add_argument(
-        "--low-signal-threshold", type=float, default=0.01,
+        "--low-signal-threshold",
+        type=float,
+        default=0.01,
         dest="low_signal_threshold",
-        help="Fraction of max magnitude below which pixels are flagged low-signal (default: 0.01)"
+        help=(
+            "Fraction of max magnitude below which pixels are flagged "
+            "low-signal (default: 0.01)"
+        ),
     )
 
     # validate subcommand
@@ -484,29 +514,42 @@ def make_parser() -> argparse.ArgumentParser:
     s4_p.add_argument("provenance", help="Path to provenance.json sidecar")
     s4_p.add_argument("--output", "-o", required=True, help="Output directory")
     s4_p.add_argument(
-        "--slice-axis", default="z", choices=["x", "y", "z"],
+        "--slice-axis",
+        default="z",
+        choices=["x", "y", "z"],
         dest="slice_axis",
-        help="Axis to slice: 'z'=cross-section ⊥ flow (default), 'x'/'y'=other planes"
+        help="Axis to slice: 'z'=cross-section ⊥ flow (default), 'x'/'y'=other planes",
     )
     s4_p.add_argument(
-        "--slice-index", type=int, default=None,
+        "--slice-index",
+        type=int,
+        default=None,
         dest="slice_index",
-        help="Index along slice axis (default: midpoint)"
+        help="Index along slice axis (default: midpoint)",
     )
     s4_p.add_argument(
-        "--solid-threshold", type=float, default=1e-3,
+        "--solid-threshold",
+        type=float,
+        default=1e-3,
         dest="solid_threshold",
-        help="Fraction of max velocity magnitude below which pixels are flagged solid (default: 1e-3)"
+        help=(
+            "Fraction of max velocity magnitude below which pixels are flagged "
+            "solid (default: 1e-3)"
+        ),
     )
     s4_p.add_argument(
-        "--include-axial-scalar", action="store_true", default=True,
+        "--include-axial-scalar",
+        action="store_true",
+        default=True,
         dest="include_axial_scalar",
-        help="Include axial velocity (vz when slicing z) as optional scalar field"
+        help="Include axial velocity (vz when slicing z) as optional scalar field",
     )
     s4_p.add_argument(
-        "--low-signal-threshold", type=float, default=0.01,
+        "--low-signal-threshold",
+        type=float,
+        default=0.01,
         dest="low_signal_threshold",
-        help="Bridge low-signal threshold (fraction of max magnitude, default: 0.01)"
+        help="Bridge low-signal threshold (fraction of max magnitude, default: 0.01)",
     )
 
     # stack subcommand
@@ -514,16 +557,52 @@ def make_parser() -> argparse.ArgumentParser:
         "stack",
         help="Aggregate multi-slice TopoBridge descriptors across an axial stack",
     )
-    st_p.add_argument("--velocity-field", default=None, dest="velocity_field", help="Path to 3D Stage 4 velocity_field.npz")
-    st_p.add_argument("--provenance", default=None, help="Path to Stage 4 provenance.json sidecar")
-    st_p.add_argument("--artifacts", nargs="*", default=None, help="Explicit list of 2D .npz slice artifacts")
-    st_p.add_argument("--output", "-o", required=True, help="Output directory for stack bundle")
-    st_p.add_argument("--slice-axis", default="z", choices=["x", "y", "z"], dest="slice_axis")
-    st_p.add_argument("--slice-indices", default=None, dest="slice_indices", help="Comma-separated integer slice indices")
-    st_p.add_argument("--n-slices", type=int, default=5, dest="n_slices", help="Number of evenly spaced interior slices (default: 5)")
-    st_p.add_argument("--solid-threshold", type=float, default=1e-3, dest="solid_threshold")
-    st_p.add_argument("--include-axial-scalar", action="store_true", default=True, dest="include_axial_scalar")
-    st_p.add_argument("--low-signal-threshold", type=float, default=0.01, dest="low_signal_threshold")
+    st_p.add_argument(
+        "--velocity-field",
+        default=None,
+        dest="velocity_field",
+        help="Path to 3D Stage 4 velocity_field.npz",
+    )
+    st_p.add_argument(
+        "--provenance", default=None, help="Path to Stage 4 provenance.json sidecar"
+    )
+    st_p.add_argument(
+        "--artifacts",
+        nargs="*",
+        default=None,
+        help="Explicit list of 2D .npz slice artifacts",
+    )
+    st_p.add_argument(
+        "--output", "-o", required=True, help="Output directory for stack bundle"
+    )
+    st_p.add_argument(
+        "--slice-axis", default="z", choices=["x", "y", "z"], dest="slice_axis"
+    )
+    st_p.add_argument(
+        "--slice-indices",
+        default=None,
+        dest="slice_indices",
+        help="Comma-separated integer slice indices",
+    )
+    st_p.add_argument(
+        "--n-slices",
+        type=int,
+        default=5,
+        dest="n_slices",
+        help="Number of evenly spaced interior slices (default: 5)",
+    )
+    st_p.add_argument(
+        "--solid-threshold", type=float, default=1e-3, dest="solid_threshold"
+    )
+    st_p.add_argument(
+        "--include-axial-scalar",
+        action="store_true",
+        default=True,
+        dest="include_axial_scalar",
+    )
+    st_p.add_argument(
+        "--low-signal-threshold", type=float, default=0.01, dest="low_signal_threshold"
+    )
 
     # benchmark subcommand
     bm_p = sub.add_parser(
@@ -531,25 +610,66 @@ def make_parser() -> argparse.ArgumentParser:
         help="Run strict LOFO benchmark harness and Navier-Stokes CHT promotion gate",
     )
     bm_p.add_argument("dataset", help="Path to candidate dataset JSON file")
-    bm_p.add_argument("--output", "-o", default=None, help="Optional output JSON report path")
-    bm_p.add_argument("--solver-fidelity", default=None, dest="solver_fidelity", help="Override solver fidelity (e.g., surrogate, navier_stokes_cht)")
-    bm_p.add_argument("--alpha", type=float, default=1.0, help="Matched Ridge regularization alpha (default: 1.0)")
+    bm_p.add_argument(
+        "--output", "-o", default=None, help="Optional output JSON report path"
+    )
+    bm_p.add_argument(
+        "--solver-fidelity",
+        default=None,
+        dest="solver_fidelity",
+        help="Override solver fidelity (e.g., surrogate, navier_stokes_cht)",
+    )
+    bm_p.add_argument(
+        "--alpha",
+        type=float,
+        default=1.0,
+        help="Matched Ridge regularization alpha (default: 1.0)",
+    )
     bm_p.add_argument("--target-key", default="hotspot_temp_k", dest="target_key")
     bm_p.add_argument("--family-key", default="family", dest="family_key")
-    bm_p.add_argument("--include-standalone-diagnostic", action="store_true", default=False, dest="include_standalone_diagnostic")
+    bm_p.add_argument(
+        "--include-standalone-diagnostic",
+        action="store_true",
+        default=False,
+        dest="include_standalone_diagnostic",
+    )
 
     # select subcommand
     sel_p = sub.add_parser(
         "select",
-        help="Rank candidates with primary physical baseline and optional gated multi-slice secondary ranker",
+        help=(
+            "Rank candidates with primary physical baseline and optional gated "
+            "multi-slice secondary ranker"
+        ),
     )
     sel_p.add_argument("candidates", help="Path to candidate JSON file")
     sel_p.add_argument("--output", "-o", default=None, help="Optional output JSON path")
-    sel_p.add_argument("--training-candidates", default=None, dest="training_candidates", help="Optional labeled training candidates JSON")
-    sel_p.add_argument("--gate-artifact", default=None, dest="gate_artifact", help="Path to Navier-Stokes CHT LOFO benchmark gate JSON")
-    sel_p.add_argument("--enable-secondary-topobridge", action="store_true", default=False, dest="enable_secondary_topobridge")
-    sel_p.add_argument("--feature-mode", default="primary_physical", dest="feature_mode")
-    sel_p.add_argument("--features", default=None, help="Optional comma-separated requested features (guardrail-checked)")
+    sel_p.add_argument(
+        "--training-candidates",
+        default=None,
+        dest="training_candidates",
+        help="Optional labeled training candidates JSON",
+    )
+    sel_p.add_argument(
+        "--gate-artifact",
+        default=None,
+        dest="gate_artifact",
+        help="Path to Navier-Stokes CHT LOFO benchmark gate JSON",
+    )
+    sel_p.add_argument(
+        "--enable-secondary-topobridge",
+        action="store_true",
+        default=False,
+        dest="enable_secondary_topobridge",
+    )
+    sel_p.add_argument(
+        "--feature-mode", default="primary_physical", dest="feature_mode"
+    )
+    sel_p.add_argument(
+        "--features",
+        default=None,
+        help="Optional comma-separated requested features (guardrail-checked)",
+    )
     sel_p.add_argument("--alpha", type=float, default=1.0)
 
     return parser

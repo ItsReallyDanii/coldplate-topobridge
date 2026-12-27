@@ -1,4 +1,4 @@
-"""Primary physical candidate selection and gated multi-slice TopoBridge secondary ranker.
+"""Primary physical candidate selection and gated multi-slice secondary ranker.
 
 Policy enforced by this module:
   1. Primary selection ALWAYS computes and ranks candidates using the 3-feature
@@ -23,16 +23,15 @@ from typing import Any
 import numpy as np
 
 from topobridge.ranking.lofo_benchmark import (
+    _REGRESSION_TOLERANCE_K,
     COMBINED_FEATURES,
     PRIMARY_FEATURES,
     REQUIRED_SOLVER_FIDELITY,
     TOPOBRIDGE_STACK_FEATURES,
     TPMS_SNR_THRESHOLD,
-    _REGRESSION_TOLERANCE_K,
     fit_predict_ridge,
     has_all_features,
 )
-
 
 SINGLE_SLICE_FORBIDDEN_FEATURES: tuple[str, ...] = (
     "theta_std",
@@ -45,11 +44,11 @@ SINGLE_SLICE_FORBIDDEN_FEATURES: tuple[str, ...] = (
 
 
 class StandaloneTopoBridgeBlockedError(ValueError):
-    """Raised when automated candidate selection attempts standalone TopoBridge ranking."""
+    """Raised when automated selection attempts standalone TopoBridge ranking."""
 
 
 class SingleSliceRankingBlockedError(ValueError):
-    """Raised when candidate ranking attempts to use single-slice angle/gradient metrics."""
+    """Raised when ranking attempts to use single-slice angle/gradient metrics."""
 
 
 def validate_requested_features(
@@ -57,7 +56,7 @@ def validate_requested_features(
     *,
     is_tpms_workflow: bool = True,
 ) -> None:
-    """Enforce guardrails blocking standalone TopoBridge and single-slice TPMS ranking."""
+    """Enforce guardrails blocking standalone and single-slice TPMS ranking."""
     feats = list(requested_features)
     if not feats:
         raise ValueError("requested_features must be non-empty.")
@@ -73,8 +72,7 @@ def validate_requested_features(
 
     has_primary = all(f in feats for f in PRIMARY_FEATURES)
     has_any_tb = any(
-        f in TOPOBRIDGE_STACK_FEATURES or f.startswith("tb_")
-        for f in feats
+        f in TOPOBRIDGE_STACK_FEATURES or f.startswith("tb_") for f in feats
     )
     if has_any_tb and not has_primary:
         raise StandaloneTopoBridgeBlockedError(
@@ -85,7 +83,7 @@ def validate_requested_features(
 
 
 def _parse_finite_float(val: Any) -> float | None:
-    """Parse a finite float, rejecting None, booleans, non-numeric values, NaN, and +/-Inf."""
+    """Parse a finite float, rejecting None, bools, non-numerics, NaN, and +/-Inf."""
     if val is None or isinstance(val, (bool, np.bool_)):
         return None
     try:
@@ -97,7 +95,9 @@ def _parse_finite_float(val: Any) -> float | None:
     return parsed
 
 
-def verify_gate_artifact(gate_artifact: dict[str, Any] | None) -> tuple[bool, list[str]]:
+def verify_gate_artifact(
+    gate_artifact: dict[str, Any] | None,
+) -> tuple[bool, list[str]]:
     """Independently verify a benchmark/gate artifact before enabling secondary ranking.
 
     Accepts either a full `run_lofo_benchmark()` report (containing `gate_verdict`)
@@ -105,7 +105,10 @@ def verify_gate_artifact(gate_artifact: dict[str, Any] | None) -> tuple[bool, li
     verifying every underlying threshold and solver fidelity.
     """
     if gate_artifact is None:
-        return False, ["No Navier-Stokes CHT LOFO gate artifact supplied; secondary ranking defaults to disabled."]
+        return False, [
+            "No Navier-Stokes CHT LOFO gate artifact supplied; "
+            "secondary ranking defaults to disabled."
+        ]
 
     if not isinstance(gate_artifact, dict):
         return False, ["Invalid gate artifact structure."]
@@ -142,21 +145,24 @@ def verify_gate_artifact(gate_artifact: dict[str, Any] | None) -> tuple[bool, li
     w_vs_3f = _parse_finite_float(w_vs_3f_raw)
     if w_vs_3f is None or not (w_vs_3f > 0.0):
         reasons.append(
-            f"W(without) - W(with) vs 3-feature baseline must be finite and > 0.0 K (got {w_vs_3f_raw})."
+            "W(without) - W(with) vs 3-feature baseline must be finite and "
+            f"> 0.0 K (got {w_vs_3f_raw})."
         )
 
     w_vs_area_raw = gv.get("w_without_minus_with_vs_wetted_area_k")
     w_vs_area = _parse_finite_float(w_vs_area_raw)
     if w_vs_area is None or not (w_vs_area > 0.0):
         reasons.append(
-            f"W(without) - W(with) vs wetted_area_cm2 alone must be finite and > 0.0 K (got {w_vs_area_raw})."
+            "W(without) - W(with) vs wetted_area_cm2 alone must be finite and "
+            f"> 0.0 K (got {w_vs_area_raw})."
         )
 
     rho_delta_raw = gv.get("spearman_rho_delta_vs_baseline_3f")
     rho_delta = _parse_finite_float(rho_delta_raw)
     if rho_delta is None or not (rho_delta > 0.0):
         reasons.append(
-            f"LOFO Spearman rho improvement must be finite and > 0.0 (got {rho_delta_raw})."
+            "LOFO Spearman rho improvement must be finite and > 0.0 "
+            f"(got {rho_delta_raw})."
         )
 
     reg_3f_raw = gv.get("worst_family_regression_vs_baseline_3f_k")
@@ -178,8 +184,8 @@ def verify_gate_artifact(gate_artifact: dict[str, Any] | None) -> tuple[bool, li
     snr_info = gv.get("tpms_slice_snr")
     if not isinstance(snr_info, dict):
         reasons.append(
-            f"TPMS slice-to-slice SNR must be a mapping with finite values > {TPMS_SNR_THRESHOLD} "
-            f"(got {snr_info!r})."
+            "TPMS slice-to-slice SNR must be a mapping with finite values "
+            f"> {TPMS_SNR_THRESHOLD} (got {snr_info!r})."
         )
     else:
         theta_snr_raw = snr_info.get("theta_std_snr")
@@ -193,8 +199,9 @@ def verify_gate_artifact(gate_artifact: dict[str, Any] | None) -> tuple[bool, li
             or not (grad_snr > TPMS_SNR_THRESHOLD)
         ):
             reasons.append(
-                f"TPMS slice-to-slice SNR must be finite and exceed {TPMS_SNR_THRESHOLD} "
-                f"(got theta_std_snr={theta_snr_raw}, grad_mean_snr={grad_snr_raw})."
+                f"TPMS slice-to-slice SNR must be finite and exceed "
+                f"{TPMS_SNR_THRESHOLD} (got theta_std_snr={theta_snr_raw}, "
+                f"grad_mean_snr={grad_snr_raw})."
             )
 
     return len(reasons) == 0, reasons
@@ -237,7 +244,10 @@ def _rank_primary_physical(
         # Lower predicted hotspot temperature is better.
         order = sorted(
             range(len(candidates)),
-            key=lambda i: (float(scores[i]), str(candidates[i].get(id_key, f"cand_{i}"))),
+            key=lambda i: (
+                float(scores[i]),
+                str(candidates[i].get(id_key, f"cand_{i}")),
+            ),
         )
         ranked = [
             {
@@ -298,11 +308,12 @@ def select_candidates(
 ) -> dict[str, Any]:
     """Run primary physical selection and optionally apply gated multi-slice TopoBridge.
 
-    - Always blocks standalone TopoBridge ranking (`feature_mode='standalone_topobridge'`
-      or TopoBridge features without primary physical baseline).
+    - Always blocks standalone TopoBridge ranking
+      (`feature_mode='standalone_topobridge'` or TopoBridge features without
+      primary physical baseline).
     - Always blocks single-slice `theta_std` / `grad_mean` ranking.
-    - Always computes primary physical ranking (`wetted_area_cm2`, `porosity`, `log10_r_h`)
-      first with zero dependency on TopoBridge outputs.
+    - Always computes primary physical ranking (`wetted_area_cm2`, `porosity`,
+      `log10_r_h`) first with zero dependency on TopoBridge outputs.
     - Secondary multi-slice TopoBridge ranking defaults to DISABLED and only activates
       when `enable_secondary_topobridge=True` AND `gate_artifact` passes every
       Navier-Stokes CHT LOFO promotion gate check.
@@ -348,8 +359,10 @@ def select_candidates(
                 f"Candidates missing required multi-slice stack features: "
                 f"{list(TOPOBRIDGE_STACK_FEATURES)}"
             )
-        elif training_candidates is None or len(training_candidates) < 2 or not has_all_features(
-            training_candidates, COMBINED_FEATURES
+        elif (
+            training_candidates is None
+            or len(training_candidates) < 2
+            or not has_all_features(training_candidates, COMBINED_FEATURES)
         ):
             secondary_disabled_reasons.append(
                 "Gated secondary ranking requires labeled Navier-Stokes CHT training "
@@ -371,7 +384,10 @@ def select_candidates(
             scores = fit_predict_ridge(X_train, y_train, X_cand, alpha=alpha)
             order = sorted(
                 range(len(candidates)),
-                key=lambda i: (float(scores[i]), str(candidates[i].get(id_key, f"cand_{i}"))),
+                key=lambda i: (
+                    float(scores[i]),
+                    str(candidates[i].get(id_key, f"cand_{i}")),
+                ),
             )
             final_ranking = [
                 {
@@ -383,9 +399,13 @@ def select_candidates(
                     "wetted_area_cm2": float(candidates[i]["wetted_area_cm2"]),
                     "porosity": float(candidates[i]["porosity"]),
                     "log10_r_h": float(candidates[i]["log10_r_h"]),
-                    "tb_stack_theta_std_mean": float(candidates[i]["tb_stack_theta_std_mean"]),
+                    "tb_stack_theta_std_mean": float(
+                        candidates[i]["tb_stack_theta_std_mean"]
+                    ),
                     "tb_stack_grad_mean": float(candidates[i]["tb_stack_grad_mean"]),
-                    "tb_stack_trans_ratio_mean": float(candidates[i]["tb_stack_trans_ratio_mean"]),
+                    "tb_stack_trans_ratio_mean": float(
+                        candidates[i]["tb_stack_trans_ratio_mean"]
+                    ),
                 }
                 for rank_idx, i in enumerate(order)
             ]
@@ -408,7 +428,10 @@ def select_candidates(
         "selected_top_candidate_id": final_ranking[0]["candidate_id"],
         "claim_tier": "IMPLEMENTED",
         "NOT_PROVEN": [
-            "Bridge descriptors are not vortex charges, winding numbers, or TopoStream tokens",
+            (
+                "Bridge descriptors are not vortex charges, winding numbers, "
+                "or TopoStream tokens"
+            ),
             "Surrogate-field gains do not satisfy the Navier-Stokes CHT promotion gate",
         ],
     }

@@ -23,7 +23,7 @@ from topobridge.io.schema_validate import validate_bundle_dir, validate_manifest
 
 
 def _generate_valid_bundle(tmp_path: Path, ny: int = 4, nx: int = 4) -> Path:
-    """Create a synthetic .npz + .meta.json and run `topobridge run` to emit a valid bundle."""
+    """Create a synthetic .npz + .meta.json and run `topobridge run` for a bundle."""
     u = np.ones((ny, nx), dtype=np.float64)
     v = np.zeros((ny, nx), dtype=np.float64)
     solid_mask = np.zeros((ny, nx), dtype=np.uint8)
@@ -56,7 +56,7 @@ def _generate_valid_bundle(tmp_path: Path, ny: int = 4, nx: int = 4) -> Path:
 
 
 def _recompute_manifest_hashes(bundle_dir: Path) -> None:
-    """Recompute manifest['files'] digests and bridge_run_sha256 to isolate non-hash checks."""
+    """Recompute manifest['files'] digests and bridge_run_sha256 for test isolation."""
     manifest_path = bundle_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     new_files = {}
@@ -64,7 +64,7 @@ def _recompute_manifest_hashes(bundle_dir: Path) -> None:
         new_files[fname] = compute_file_sha256(bundle_dir / fname)
     h = hashlib.sha256()
     for fname in sorted(new_files.keys()):
-        h.update(f"{fname}:{new_files[fname]}".encode("utf-8"))
+        h.update(f"{fname}:{new_files[fname]}".encode())
     manifest["files"] = new_files
     manifest["bridge_run_sha256"] = h.hexdigest()
     manifest_path.write_text(
@@ -77,6 +77,7 @@ def _run_cli_validate(target: Path) -> subprocess.CompletedProcess:
         [sys.executable, "-m", "topobridge.cli", "validate", str(target)],
         capture_output=True,
         text=True,
+        check=False,
     )
 
 
@@ -88,7 +89,9 @@ class TestValidBundlePasses:
         manifest = validate_manifest(bundle_dir / "manifest.json")
         assert isinstance(manifest, dict)
         results = validate_bundle_dir(bundle_dir)
-        assert results["valid"], f"Expected valid bundle, got errors: {results['errors']}"
+        assert results["valid"], (
+            f"Expected valid bundle, got errors: {results['errors']}"
+        )
 
         # CLI checks (both directory and manifest.json path)
         proc_dir = _run_cli_validate(bundle_dir)
@@ -112,9 +115,11 @@ class TestManifestIntegrityVerification:
 
         results = validate_bundle_dir(bundle_dir)
         assert not results["valid"]
-        assert any("summary.json" in err and "SHA-256" in err for err in results["errors"])
+        assert any(
+            "summary.json" in err and "SHA-256" in err for err in results["errors"]
+        )
 
-        with pytest.raises(ValueError, match="SHA-256 mismatch for summary.json"):
+        with pytest.raises(ValueError, match=r"SHA-256 mismatch for summary\.json"):
             validate_manifest(bundle_dir / "manifest.json")
 
         proc = _run_cli_validate(bundle_dir)
@@ -150,7 +155,9 @@ class TestManifestIntegrityVerification:
         proc = _run_cli_validate(bundle_dir)
         assert proc.returncode != 0
 
-    def test_tampered_file_with_updated_file_hash_but_stale_run_sha_fails(self, tmp_path):
+    def test_tampered_file_with_updated_file_hash_but_stale_run_sha_fails(
+        self, tmp_path
+    ):
         bundle_dir = _generate_valid_bundle(tmp_path)
         summary_path = bundle_dir / "summary.json"
         summary = json.loads(summary_path.read_text(encoding="utf-8"))
@@ -171,7 +178,9 @@ class TestManifestIntegrityVerification:
         assert not results["valid"]
         assert any("bridge_run_sha256 mismatch" in err for err in results["errors"])
 
-    @pytest.mark.parametrize("bad_files", [["field_contract.json"], None, "not-a-dict", 42])
+    @pytest.mark.parametrize(
+        "bad_files", [["field_contract.json"], None, "not-a-dict", 42]
+    )
     def test_non_dict_manifest_files_rejected(self, tmp_path, bad_files):
         bundle_dir = _generate_valid_bundle(tmp_path)
         manifest_path = bundle_dir / "manifest.json"
@@ -198,7 +207,9 @@ class TestManifestIntegrityVerification:
 
         results = validate_bundle_dir(bundle_dir)
         assert not results["valid"]
-        assert any("missing required artifact entries" in err for err in results["errors"])
+        assert any(
+            "missing required artifact entries" in err for err in results["errors"]
+        )
 
     @pytest.mark.parametrize(
         "unsafe_name",
@@ -236,17 +247,21 @@ class TestManifestIntegrityVerification:
 
 
 class TestFullStreamAndSummaryValidation:
-    def test_invalid_record_after_line_3_fails_even_with_matching_hashes(self, tmp_path):
+    def test_invalid_record_after_line_3_fails_even_with_matching_hashes(
+        self, tmp_path
+    ):
         bundle_dir = _generate_valid_bundle(tmp_path, ny=4, nx=4)
         sig_path = bundle_dir / "signatures.jsonl"
         with sig_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps({"invalid": "canary_record"}) + "\n")
-        # Update manifest hashes so failure must come from full signatures.jsonl validation
+        # Update manifest hashes so failure comes from full signatures.jsonl validation
         _recompute_manifest_hashes(bundle_dir)
 
         results = validate_bundle_dir(bundle_dir)
         assert not results["valid"]
-        assert any("signatures.jsonl validation failed" in err for err in results["errors"])
+        assert any(
+            "signatures.jsonl validation failed" in err for err in results["errors"]
+        )
 
         proc = _run_cli_validate(bundle_dir)
         assert proc.returncode != 0
@@ -261,9 +276,13 @@ class TestFullStreamAndSummaryValidation:
 
         results = validate_bundle_dir(bundle_dir)
         assert not results["valid"]
-        assert any("signatures.jsonl validation failed" in err for err in results["errors"])
+        assert any(
+            "signatures.jsonl validation failed" in err for err in results["errors"]
+        )
 
-    def test_summary_json_invalid_syntax_fails_even_with_matching_hashes(self, tmp_path):
+    def test_summary_json_invalid_syntax_fails_even_with_matching_hashes(
+        self, tmp_path
+    ):
         bundle_dir = _generate_valid_bundle(tmp_path)
         (bundle_dir / "summary.json").write_text("{broken json", encoding="utf-8")
         _recompute_manifest_hashes(bundle_dir)
@@ -279,10 +298,12 @@ class TestFullStreamAndSummaryValidation:
 
         results = validate_bundle_dir(bundle_dir)
         assert not results["valid"]
-        assert any("summary.json must be a JSON object" in err for err in results["errors"])
+        assert any(
+            "summary.json must be a JSON object" in err for err in results["errors"]
+        )
 
     def test_combined_tamper_proof_cli_exits_nonzero(self, tmp_path):
-        """End-to-end proof: tamper summary.json + append invalid 4th+ record to signatures.jsonl."""
+        """End-to-end proof: tamper summary.json and append invalid 4th+ JSONL line."""
         bundle_dir = _generate_valid_bundle(tmp_path, ny=2, nx=2)
 
         # Tamper summary.json
@@ -298,8 +319,12 @@ class TestFullStreamAndSummaryValidation:
 
         results = validate_bundle_dir(bundle_dir)
         assert not results["valid"]
-        assert any("signatures.jsonl validation failed" in err for err in results["errors"])
-        assert any("manifest.json validation failed" in err for err in results["errors"])
+        assert any(
+            "signatures.jsonl validation failed" in err for err in results["errors"]
+        )
+        assert any(
+            "manifest.json validation failed" in err for err in results["errors"]
+        )
 
         proc = _run_cli_validate(bundle_dir)
         assert proc.returncode != 0

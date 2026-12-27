@@ -12,7 +12,10 @@ from typing import Any
 
 
 def _run_bridge_git(*args: str) -> str | None:
-    """Run a git command in the bridge repository and return stripped stdout, or None on failure."""
+    """Run a git command in the bridge repository and return stripped stdout.
+
+    Returns None on failure.
+    """
     try:
         result = subprocess.run(
             ["git", *args],
@@ -20,11 +23,12 @@ def _run_bridge_git(*args: str) -> str | None:
             text=True,
             timeout=5,
             cwd=str(Path(__file__).resolve().parent.parent.parent.parent),
+            check=False,
         )
         if result.returncode == 0:
             return result.stdout.strip()
-    except Exception:
-        pass
+    except (subprocess.SubprocessError, OSError):
+        return None
     return None
 
 
@@ -133,7 +137,7 @@ def build_manifest(
     # Deterministic run-level hash: sha256(sorted file hashes)
     h = hashlib.sha256()
     for fname in sorted(file_hashes.keys()):
-        h.update(f"{fname}:{file_hashes[fname]}".encode("utf-8"))
+        h.update(f"{fname}:{file_hashes[fname]}".encode())
     bridge_run_sha256 = h.hexdigest()
 
     return {

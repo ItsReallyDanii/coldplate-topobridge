@@ -14,6 +14,7 @@ from _critic_test_helpers import (
     load_json,
     sha256_file,
 )
+
 from topobridge.adapters import stage4_velocity_adapter
 
 _EXPERIMENT_ROOT = REPO_ROOT / "experiments" / "multi_slice_3d_critic"
@@ -30,7 +31,7 @@ generate_cases = _generate_stack_mod.generate_cases
 run_demo = _run_demo_mod.run_demo
 
 
-# Reduced runtime grid; ordering and recommendation must still match the documented lane.
+# Reduced runtime grid; ordering and recommendation must match the documented lane.
 TEST_NX = 24
 TEST_NY = 16
 TEST_N_SLICES = 3
@@ -83,19 +84,43 @@ def test_multi_slice_3d_critic_demo_is_deterministic_and_separable(tmp_path):
             npz_b = out_b / "fields" / case_id / f"{slice_id}.npz"
             assert sha256_file(npz_a) == sha256_file(npz_b)
 
-            summary_a = load_json(out_a / "results" / case_id / "slices" / slice_id / "summary.json")
-            summary_b = load_json(out_b / "results" / case_id / "slices" / slice_id / "summary.json")
+            summary_a = load_json(
+                out_a / "results" / case_id / "slices" / slice_id / "summary.json"
+            )
+            summary_b = load_json(
+                out_b / "results" / case_id / "slices" / slice_id / "summary.json"
+            )
             descriptor_a = load_json(
-                out_a / "results" / case_id / "slices" / slice_id / "descriptor_summary.json"
+                out_a
+                / "results"
+                / case_id
+                / "slices"
+                / slice_id
+                / "descriptor_summary.json"
             )
             descriptor_b = load_json(
-                out_b / "results" / case_id / "slices" / slice_id / "descriptor_summary.json"
+                out_b
+                / "results"
+                / case_id
+                / "slices"
+                / slice_id
+                / "descriptor_summary.json"
             )
             field_contract_a = load_json(
-                out_a / "results" / case_id / "slices" / slice_id / "field_contract.json"
+                out_a
+                / "results"
+                / case_id
+                / "slices"
+                / slice_id
+                / "field_contract.json"
             )
             field_contract_b = load_json(
-                out_b / "results" / case_id / "slices" / slice_id / "field_contract.json"
+                out_b
+                / "results"
+                / case_id
+                / "slices"
+                / slice_id
+                / "field_contract.json"
             )
 
             assert summary_a == summary_b
@@ -103,14 +128,22 @@ def test_multi_slice_3d_critic_demo_is_deterministic_and_separable(tmp_path):
             assert field_contract_a["input_sha256"] == field_contract_b["input_sha256"]
             assert descriptor_a["provenance_class"] == provenance_class
 
-            sig_a = out_a / "results" / case_id / "slices" / slice_id / "signatures.jsonl"
-            sig_b = out_b / "results" / case_id / "slices" / slice_id / "signatures.jsonl"
+            sig_a = (
+                out_a / "results" / case_id / "slices" / slice_id / "signatures.jsonl"
+            )
+            sig_b = (
+                out_b / "results" / case_id / "slices" / slice_id / "signatures.jsonl"
+            )
             assert sha256_file(sig_a) == sha256_file(sig_b)
 
 
-def test_multi_slice_3d_critic_demo_does_not_depend_on_stage4_files(tmp_path, monkeypatch):
+def test_multi_slice_3d_critic_demo_does_not_depend_on_stage4_files(
+    tmp_path, monkeypatch
+):
     def _unexpected_stage4_call(*args, **kwargs):
-        raise AssertionError("Stage 4 adapter should not be used by the multi-slice sandbox.")
+        raise AssertionError(
+            "Stage 4 adapter should not be used by the multi-slice sandbox."
+        )
 
     monkeypatch.setattr(
         stage4_velocity_adapter,
@@ -123,10 +156,16 @@ def test_multi_slice_3d_critic_demo_does_not_depend_on_stage4_files(tmp_path, mo
     assert critic["sandbox_status"] == "EXPERIMENTAL_SANDBOX"
     assert critic["what_this_is"].startswith("A stack of 2D slices")
     for row in critic["case_summaries"]:
-        assert row["provenance_class"] in {"EXACT_ANALYTIC", "SYNTHETIC", "QUASI_ANALYTICAL"}
+        assert row["provenance_class"] in {
+            "EXACT_ANALYTIC",
+            "SYNTHETIC",
+            "QUASI_ANALYTICAL",
+        }
 
     for case_id in ("straight_stack", "obstruction_stack", "constriction_stack"):
-        manifest = load_json(tmp_path / "run" / "fields" / case_id / "stack_manifest.json")
+        manifest = load_json(
+            tmp_path / "run" / "fields" / case_id / "stack_manifest.json"
+        )
         assert manifest["source_stage"] == "experimental_multi_slice_3d_critic"
         assert "stage4" not in json.dumps(manifest).lower()
 
@@ -275,4 +314,3 @@ def test_extract_descriptors_cli_rejects_traversal_and_duplicates(tmp_path):
     assert dup_proc.returncode != 0
     assert "Duplicate slice_id" in dup_proc.stderr
     assert not out_dir.exists()
-

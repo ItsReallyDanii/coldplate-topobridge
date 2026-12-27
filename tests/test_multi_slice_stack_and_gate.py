@@ -5,7 +5,6 @@ harness, Navier-Stokes CHT promotion gate, and CLI subcommands.
 from __future__ import annotations
 
 import json
-import math
 import subprocess
 import sys
 from pathlib import Path
@@ -32,7 +31,6 @@ from topobridge.ranking import (
     TOPOBRIDGE_STACK_FEATURES,
     SingleSliceRankingBlockedError,
     StandaloneTopoBridgeBlockedError,
-    compute_tpms_slice_snr,
     evaluate_promotion_gate,
     run_lofo_benchmark,
     select_candidates,
@@ -114,7 +112,9 @@ def _make_synthetic_lofo_dataset(
             base_temp = 135.0 - 2.2 * area - 4.0 * por + 3.0 * log_rh
             if tb_helpful:
                 # Strong mixing lowers hotspot temp by ~8 K
-                hotspot_temp = base_temp - 5.5 * tb_theta - 3.5 * tb_grad - 2.0 * tb_trans
+                hotspot_temp = (
+                    base_temp - 5.5 * tb_theta - 3.5 * tb_grad - 2.0 * tb_trans
+                )
             else:
                 # Purely geometric temperature (TopoBridge adds pure noise)
                 hotspot_temp = base_temp + (0.2 if idx % 2 == 0 else -0.2)
@@ -175,15 +175,24 @@ class TestMultiSliceStackAggregation:
         assert desc["tb_stack_grad_mean"] > 0.0
         assert desc["tb_stack_trans_ratio_mean"] is not None
         assert desc["tb_stack_trans_ratio_mean"] > 1e-5
-        assert out1.summary["transverse_validity"]["all_slices_valid_transverse"] is True
-        assert out1.summary["ranking_policy"]["single_slice_tpms_ranking_allowed"] is False
-        assert out1.summary["ranking_policy"]["standalone_topobridge_ranking_allowed"] is False
+        assert (
+            out1.summary["transverse_validity"]["all_slices_valid_transverse"] is True
+        )
+        assert (
+            out1.summary["ranking_policy"]["single_slice_tpms_ranking_allowed"] is False
+        )
+        assert (
+            out1.summary["ranking_policy"]["standalone_topobridge_ranking_allowed"]
+            is False
+        )
         assert out1.summary["ranking_policy"]["secondary_ranking_default"] == "disabled"
         # Guardrail: no TopoStream vortex/charge fields
         summary_str = json.dumps(out1.summary)
         assert "token_type" not in summary_str
 
-    def test_zero_transverse_flow_retains_transverse_max_ratio_validity_check(self, tmp_path):
+    def test_zero_transverse_flow_retains_transverse_max_ratio_validity_check(
+        self, tmp_path
+    ):
         ny, nx = 16, 16
         bundles = []
         for k in range(3):
@@ -228,7 +237,9 @@ class TestMultiSliceStackAggregation:
         assert out_d1.summary["n_slices"] == 4
         assert out_d1.summary["stack_descriptors"]["tb_stack_theta_std_mean"] > 1.0
         assert out_d1.summary["stack_descriptors"]["tb_stack_grad_mean"] > 0.5
-        assert out_d1.summary["transverse_validity"]["all_slices_valid_transverse"] is True
+        assert (
+            out_d1.summary["transverse_validity"]["all_slices_valid_transverse"] is True
+        )
 
         if uniform_vel.exists() and uniform_prov.exists():
             bundles_u, idx_u = load_stage4_field_stack(
@@ -238,12 +249,21 @@ class TestMultiSliceStackAggregation:
                 slice_indices=[10, 25, 40],
             )
             out_u = encode_field_stack(bundles_u, slice_indices=idx_u, slice_axis="z")
-            assert out_u.summary["transverse_validity"]["zero_transverse_flow_detected"] is True
-            assert out_u.summary["stack_descriptors"]["tb_stack_trans_ratio_mean"] < 1e-5
+            assert (
+                out_u.summary["transverse_validity"]["zero_transverse_flow_detected"]
+                is True
+            )
+            assert (
+                out_u.summary["stack_descriptors"]["tb_stack_trans_ratio_mean"] < 1e-5
+            )
 
     def test_resolve_axial_slice_indices_deterministic(self):
         assert resolve_axial_slice_indices(50, n_slices=5) == [5, 15, 24, 34, 44]
-        assert resolve_axial_slice_indices(50, slice_indices=[30, 10, 20]) == [10, 20, 30]
+        assert resolve_axial_slice_indices(50, slice_indices=[30, 10, 20]) == [
+            10,
+            20,
+            30,
+        ]
 
     def test_field_to_signatures_include_records_false_matches_true(self, tmp_path):
         ny, nx = 16, 16
@@ -267,7 +287,9 @@ class TestMultiSliceStackAggregation:
         assert out_without.records == []
         assert out_without.summary == out_with.summary
         assert out_without.low_signal_threshold == out_with.low_signal_threshold
-        assert np.array_equal(out_without.theta_field, out_with.theta_field, equal_nan=True)
+        assert np.array_equal(
+            out_without.theta_field, out_with.theta_field, equal_nan=True
+        )
         assert np.array_equal(out_without.low_signal_mask, out_with.low_signal_mask)
         assert np.array_equal(out_without.magnitude_field, out_with.magnitude_field)
 
@@ -287,7 +309,9 @@ class TestMultiSliceStackAggregation:
         else:
             scalar = np.full((ny, nx), np.nan, dtype=np.float64)
 
-        p = _write_2d_slice(tmp_path, f"scalar_{scalar_kind}", u, v, solid, scalar=scalar)
+        p = _write_2d_slice(
+            tmp_path, f"scalar_{scalar_kind}", u, v, solid, scalar=scalar
+        )
         bundle = load_field_bundle(str(p))
 
         out_true = field_to_signatures(bundle, include_records=True)
@@ -312,11 +336,15 @@ class TestMultiSliceStackAggregation:
             v = dx / mag
             solid = np.zeros((ny, nx), dtype=np.uint8)
             scalar = np.full((ny, nx), 10.0 + k, dtype=np.float64)
-            p = _write_2d_slice(tmp_path, f"no_hash_slice_{k}", u, v, solid, scalar=scalar)
+            p = _write_2d_slice(
+                tmp_path, f"no_hash_slice_{k}", u, v, solid, scalar=scalar
+            )
             bundles.append(load_field_bundle(str(p)))
 
         # Compute reference per-slice summaries with full record generation enabled.
-        ref_summaries = [field_to_signatures(b, include_records=True).summary for b in bundles]
+        ref_summaries = [
+            field_to_signatures(b, include_records=True).summary for b in bundles
+        ]
 
         hash_calls = 0
         orig_record_id = fts._deterministic_record_id
@@ -332,15 +360,19 @@ class TestMultiSliceStackAggregation:
 
         assert hash_calls == 0
         assert len(out.slice_outputs) == len(bundles)
-        for enc, ref_summary in zip(out.slice_outputs, ref_summaries):
+        for enc, ref_summary in zip(out.slice_outputs, ref_summaries, strict=True):
             assert isinstance(enc, EncoderOutput)
             assert enc.records == []
             assert enc.summary == ref_summary
 
-        # Verify stack_sha256 and summary are bit-identical to full-record stack encoding.
+        # Verify stack_sha256 and summary are bit-identical to full-record encoding.
         orig_fts = fts.field_to_signatures
 
-        def _force_records_fts(bundle, low_signal_threshold_fraction=fts._DEFAULT_LOW_SIGNAL_FRACTION, include_records=True):
+        def _force_records_fts(
+            bundle,
+            low_signal_threshold_fraction=fts._DEFAULT_LOW_SIGNAL_FRACTION,
+            include_records=True,
+        ):
             return orig_fts(
                 bundle,
                 low_signal_threshold_fraction=low_signal_threshold_fraction,
@@ -348,7 +380,9 @@ class TestMultiSliceStackAggregation:
             )
 
         monkeypatch.setattr(fts, "field_to_signatures", _force_records_fts)
-        expected_out = encode_field_stack(bundles, slice_indices=[10, 20, 30], slice_axis="z")
+        expected_out = encode_field_stack(
+            bundles, slice_indices=[10, 20, 30], slice_axis="z"
+        )
         assert out.stack_sha256 == expected_out.stack_sha256
         assert out.summary == expected_out.summary
 
@@ -388,25 +422,32 @@ class TestMultiSliceStackAggregation:
             opened_handles = []
             counts = {"np_load": 0, "sha256": 0, "json_load": 0}
 
-            def _counting_np_load(*args, **kwargs):
-                counts["np_load"] += 1
+            def _counting_np_load(
+                *args,
+                _counts=counts,
+                _opened_handles=opened_handles,
+                **kwargs,
+            ):
+                _counts["np_load"] += 1
                 handle = orig_np_load(*args, **kwargs)
-                opened_handles.append(handle)
+                _opened_handles.append(handle)
                 return handle
 
-            def _counting_sha256(*args, **kwargs):
-                counts["sha256"] += 1
+            def _counting_sha256(*args, _counts=counts, **kwargs):
+                _counts["sha256"] += 1
                 return orig_sha256(*args, **kwargs)
 
-            def _counting_json_load(*args, **kwargs):
-                counts["json_load"] += 1
+            def _counting_json_load(*args, _counts=counts, **kwargs):
+                _counts["json_load"] += 1
                 return orig_json_load(*args, **kwargs)
 
             monkeypatch.setattr(stage4_velocity_adapter.np, "load", _counting_np_load)
             monkeypatch.setattr(
                 stage4_velocity_adapter, "compute_file_sha256", _counting_sha256
             )
-            monkeypatch.setattr(stage4_velocity_adapter.json, "load", _counting_json_load)
+            monkeypatch.setattr(
+                stage4_velocity_adapter.json, "load", _counting_json_load
+            )
 
             stack_bundles, resolved = load_stage4_field_stack(
                 str(vel_path),
@@ -427,7 +468,7 @@ class TestMultiSliceStackAggregation:
             )
             monkeypatch.setattr(stage4_velocity_adapter.json, "load", orig_json_load)
 
-            for sidx, bundle in zip(indices, stack_bundles):
+            for sidx, bundle in zip(indices, stack_bundles, strict=True):
                 single = load_stage4_field_bundle(
                     Stage4SliceConfig(
                         velocity_field_path=str(vel_path),
@@ -548,12 +589,22 @@ class TestPrimarySelectionAndGuardrails:
         with pytest.raises(SingleSliceRankingBlockedError):
             select_candidates(
                 candidates,
-                requested_features=["wetted_area_cm2", "porosity", "log10_r_h", "theta_std"],
+                requested_features=[
+                    "wetted_area_cm2",
+                    "porosity",
+                    "log10_r_h",
+                    "theta_std",
+                ],
             )
         with pytest.raises(SingleSliceRankingBlockedError):
             select_candidates(
                 candidates,
-                requested_features=["wetted_area_cm2", "porosity", "log10_r_h", "grad_mean"],
+                requested_features=[
+                    "wetted_area_cm2",
+                    "porosity",
+                    "log10_r_h",
+                    "grad_mean",
+                ],
             )
 
 
@@ -586,7 +637,12 @@ class TestLOFOBenchmarkAndPromotionGate:
         assert gv["verdict"] == "FAIL"
         assert gv["gate_passed"] is False
         assert gv["secondary_ranking_enabled"] is False
-        assert report["models"]["standalone_topobridge_diagnostic"]["blocked_for_selection"] is True
+        assert (
+            report["models"]["standalone_topobridge_diagnostic"][
+                "blocked_for_selection"
+            ]
+            is True
+        )
 
         # Selection with surrogate gate artifact must keep secondary disabled
         sel = select_candidates(
@@ -643,7 +699,9 @@ class TestLOFOBenchmarkAndPromotionGate:
         assert sel_enabled["secondary_topobridge_applied"] is True
         assert sel_enabled["secondary_features_used"] == list(TOPOBRIDGE_STACK_FEATURES)
         # Secondary selects the true lowest-hotspot candidate in the held-out family
-        best_true = min(candidates[:4], key=lambda c: c["hotspot_temp_k"])["candidate_id"]
+        best_true = min(candidates[:4], key=lambda c: c["hotspot_temp_k"])[
+            "candidate_id"
+        ]
         assert sel_enabled["selected_top_candidate_id"] == best_true
 
     def test_worst_family_regression_fails_gate(self):
@@ -829,7 +887,9 @@ class TestLOFOBenchmarkAndPromotionGate:
         "bad_snr_container",
         [None, "high", 2.5, [2.5, 2.5], True],
     )
-    def test_verify_gate_artifact_rejects_non_dict_tpms_slice_snr(self, bad_snr_container):
+    def test_verify_gate_artifact_rejects_non_dict_tpms_slice_snr(
+        self, bad_snr_container
+    ):
         artifact = self._valid_gate_verdict()
         artifact["tpms_slice_snr"] = bad_snr_container
         ok, reasons = verify_gate_artifact(artifact)
@@ -907,6 +967,7 @@ class TestCLISubcommands:
             capture_output=True,
             text=True,
             timeout=30,
+            check=False,
         )
 
     def test_cli_stack_deterministic_on_real_artifact(self, tmp_path):
@@ -920,17 +981,25 @@ class TestCLISubcommands:
 
         r1 = self._run_cli(
             "stack",
-            "--velocity-field", str(vel),
-            "--provenance", str(prov),
-            "--slice-indices", "10,25,40",
-            "--output", str(out1),
+            "--velocity-field",
+            str(vel),
+            "--provenance",
+            str(prov),
+            "--slice-indices",
+            "10,25,40",
+            "--output",
+            str(out1),
         )
         r2 = self._run_cli(
             "stack",
-            "--velocity-field", str(vel),
-            "--provenance", str(prov),
-            "--slice-indices", "10,25,40",
-            "--output", str(out2),
+            "--velocity-field",
+            str(vel),
+            "--provenance",
+            str(prov),
+            "--slice-indices",
+            "10,25,40",
+            "--output",
+            str(out2),
         )
         assert r1.returncode == 0, r1.stderr
         assert r2.returncode == 0, r2.stderr
@@ -949,7 +1018,9 @@ class TestCLISubcommands:
         )
         report_path = tmp_path / "report.json"
 
-        r_bm = self._run_cli("benchmark", str(dataset_path), "--output", str(report_path))
+        r_bm = self._run_cli(
+            "benchmark", str(dataset_path), "--output", str(report_path)
+        )
         assert r_bm.returncode == 0, r_bm.stderr
         report = json.loads(report_path.read_text(encoding="utf-8"))
         assert report["gate_verdict"]["verdict"] == "FAIL"
@@ -958,9 +1029,11 @@ class TestCLISubcommands:
         r_sel = self._run_cli(
             "select",
             str(dataset_path),
-            "--gate-artifact", str(report_path),
+            "--gate-artifact",
+            str(report_path),
             "--enable-secondary-topobridge",
-            "--output", str(sel_path),
+            "--output",
+            str(sel_path),
         )
         assert r_sel.returncode == 0, r_sel.stderr
         sel = json.loads(sel_path.read_text(encoding="utf-8"))
@@ -970,7 +1043,8 @@ class TestCLISubcommands:
         r_block_standalone = self._run_cli(
             "select",
             str(dataset_path),
-            "--feature-mode", "standalone_topobridge",
+            "--feature-mode",
+            "standalone_topobridge",
         )
         assert r_block_standalone.returncode == 2
         assert "BLOCKED" in r_block_standalone.stderr
@@ -979,19 +1053,27 @@ class TestCLISubcommands:
         r_block_single = self._run_cli(
             "select",
             str(dataset_path),
-            "--features", "wetted_area_cm2,porosity,log10_r_h,theta_std",
+            "--features",
+            "wetted_area_cm2,porosity,log10_r_h,theta_std",
         )
         assert r_block_single.returncode == 2
         assert "BLOCKED" in r_block_single.stderr
 
-    def test_cli_select_rejects_nan_string_and_bare_json_constants_in_gate_artifact(self, tmp_path):
+    def test_cli_select_rejects_nan_string_and_bare_json_constants_in_gate_artifact(
+        self, tmp_path
+    ):
         candidates = _make_synthetic_lofo_dataset(tb_helpful=True, high_tpms_snr=True)
         cand_path = tmp_path / "candidates.json"
         train_path = tmp_path / "training_candidates.json"
-        cand_path.write_text(json.dumps({"candidates": candidates[:4]}), encoding="utf-8")
-        train_path.write_text(json.dumps({"candidates": candidates[4:]}), encoding="utf-8")
+        cand_path.write_text(
+            json.dumps({"candidates": candidates[:4]}), encoding="utf-8"
+        )
+        train_path.write_text(
+            json.dumps({"candidates": candidates[4:]}), encoding="utf-8"
+        )
 
-        # 1. Valid JSON containing string "NaN" and omitted allowlist flags must keep secondary disabled
+        # 1. Valid JSON containing string "NaN" and omitted allowlist flags must keep
+        # secondary ranking disabled.
         gate_nan_str = tmp_path / "gate_nan_str.json"
         gate_nan_str.write_text(
             json.dumps(
@@ -1013,21 +1095,25 @@ class TestCLISubcommands:
         r_str = self._run_cli(
             "select",
             str(cand_path),
-            "--training-candidates", str(train_path),
-            "--gate-artifact", str(gate_nan_str),
+            "--training-candidates",
+            str(train_path),
+            "--gate-artifact",
+            str(gate_nan_str),
             "--enable-secondary-topobridge",
-            "--output", str(out_path),
+            "--output",
+            str(out_path),
         )
         assert r_str.returncode == 0, r_str.stderr
         sel = json.loads(out_path.read_text(encoding="utf-8"))
         assert sel["secondary_topobridge_applied"] is False
         assert len(sel["secondary_disabled_reasons"]) >= 1
 
-        # 2. Non-standard JSON bare NaN / Infinity / -Infinity constants must be rejected at parse time
+        # 2. Non-standard JSON bare NaN / Infinity / -Infinity constants must be
+        # rejected at parse time.
         for constant in ("NaN", "Infinity", "-Infinity"):
             gate_bare = tmp_path / f"gate_bare_{constant}.json"
             gate_bare.write_text(
-                '{\n'
+                "{\n"
                 '  "verdict": "PASS",\n'
                 '  "gate_passed": true,\n'
                 '  "promotion_status": "PROMOTION_ALLOWED",\n'
@@ -1039,14 +1125,16 @@ class TestCLISubcommands:
                 '  "worst_family_regression_vs_baseline_3f_k": 0.0,\n'
                 '  "worst_family_regression_vs_wetted_area_k": 0.0,\n'
                 '  "tpms_slice_snr": {"theta_std_snr": 2.0, "grad_mean_snr": 2.0}\n'
-                '}\n',
+                "}\n",
                 encoding="utf-8",
             )
             r_bare = self._run_cli(
                 "select",
                 str(cand_path),
-                "--training-candidates", str(train_path),
-                "--gate-artifact", str(gate_bare),
+                "--training-candidates",
+                str(train_path),
+                "--gate-artifact",
+                str(gate_bare),
                 "--enable-secondary-topobridge",
             )
             assert r_bare.returncode == 1

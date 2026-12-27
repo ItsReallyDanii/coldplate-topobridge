@@ -9,7 +9,6 @@ import sys
 from pathlib import Path
 from types import ModuleType
 
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 _EXPERIMENT_LOCAL_NAMES = (
@@ -37,7 +36,10 @@ def load_experiment_module(experiment_dir_name: str, module_name: str) -> Module
         if existing is None:
             continue
         existing_file = getattr(existing, "__file__", None)
-        if existing_file is None or Path(existing_file).resolve().parent != experiment_root:
+        if (
+            existing_file is None
+            or Path(existing_file).resolve().parent != experiment_root
+        ):
             sys.modules.pop(local_name, None)
 
     exp_str = str(experiment_root)
@@ -50,7 +52,7 @@ def load_experiment_module(experiment_dir_name: str, module_name: str) -> Module
 
 def load_json(path: Path):
     """Read and parse a UTF-8 JSON file."""
-    with open(path, "r", encoding="utf-8") as handle:
+    with open(path, encoding="utf-8") as handle:
         return json.load(handle)
 
 

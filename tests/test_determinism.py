@@ -33,19 +33,22 @@ def _write_test_field(tmp_path: Path, seed: int = 42) -> Path:
 
     meta_path = tmp_path / "det_field.meta.json"
     with open(meta_path, "w") as f:
-        json.dump({
-            "schema_version": "1.0.0",
-            "source_repo": "test_determinism",
-            "source_stage": "test",
-            "source_artifact": "det_field.npz",
-            "source_commit": "deadbeef",
-            "preprocessing": [],
-            "grid_nx": nx,
-            "grid_ny": ny,
-            "grid_dx": None,
-            "grid_dy": None,
-            "field_frozen_at": "2026-03-10T17:00:00Z",
-        }, f)
+        json.dump(
+            {
+                "schema_version": "1.0.0",
+                "source_repo": "test_determinism",
+                "source_stage": "test",
+                "source_artifact": "det_field.npz",
+                "source_commit": "deadbeef",
+                "preprocessing": [],
+                "grid_nx": nx,
+                "grid_ny": ny,
+                "grid_dx": None,
+                "grid_dy": None,
+                "field_frozen_at": "2026-03-10T17:00:00Z",
+            },
+            f,
+        )
 
     return npz_path
 
@@ -87,7 +90,6 @@ def _run_and_collect_hashes(npz_path: Path) -> dict:
 
 
 class TestDeterminism:
-
     def test_same_input_same_output_twice(self, tmp_path):
         """Running the pipeline twice on the same file produces identical outputs."""
         npz_path = _write_test_field(tmp_path)
@@ -118,16 +120,18 @@ class TestDeterminism:
 
     def test_different_inputs_produce_different_hashes(self):
         """Different input fields produce different output hashes — sanity check."""
-        with tempfile.TemporaryDirectory() as tmp1:
-            with tempfile.TemporaryDirectory() as tmp2:
-                npz1 = _write_test_field(Path(tmp1), seed=42)
-                npz2 = _write_test_field(Path(tmp2), seed=99)
+        with (
+            tempfile.TemporaryDirectory() as tmp1,
+            tempfile.TemporaryDirectory() as tmp2,
+        ):
+            npz1 = _write_test_field(Path(tmp1), seed=42)
+            npz2 = _write_test_field(Path(tmp2), seed=99)
 
-                run1 = _run_and_collect_hashes(npz1)
-                run2 = _run_and_collect_hashes(npz2)
+            run1 = _run_and_collect_hashes(npz1)
+            run2 = _run_and_collect_hashes(npz2)
 
-                assert run1["input_sha256"] != run2["input_sha256"]
-                assert run1["jsonl_hash"] != run2["jsonl_hash"]
+            assert run1["input_sha256"] != run2["input_sha256"]
+            assert run1["jsonl_hash"] != run2["jsonl_hash"]
 
     def test_record_id_is_deterministic_formula(self, tmp_path):
         """Record IDs follow the documented formula: sha256(input_sha256:i:j)[:16]."""
@@ -139,7 +143,7 @@ class TestDeterminism:
         input_sha = bundle.input_sha256
         for rec in output.records[:10]:
             expected_id = hashlib.sha256(
-                f"{input_sha}:{rec.i}:{rec.j}".encode("utf-8")
+                f"{input_sha}:{rec.i}:{rec.j}".encode()
             ).hexdigest()[:16]
             assert rec.record_id == expected_id, (
                 f"Record ID mismatch at ({rec.i},{rec.j}): "
@@ -147,7 +151,7 @@ class TestDeterminism:
             )
 
     def test_record_ordering_matches_raster_scan(self, tmp_path):
-        """Records are emitted in row-major (raster) order: (0,0), (0,1), ..., (ny-1, nx-1)."""
+        """Records are emitted in row-major order: (0,0), (0,1), ..., (ny-1, nx-1)."""
         npz_path = _write_test_field(tmp_path)
         bundle = load_field_bundle(str(npz_path))
         output = field_to_signatures(bundle)

@@ -6,7 +6,7 @@ with deterministic JSON formatting (indent=2, sort_keys=True, UTF-8).
 
 import json
 from pathlib import Path
-from typing import Any, Dict, Optional, Union
+from typing import Any
 
 from topobridge.adapters.coldplate_field_loader import FieldBundle
 from topobridge.encode.field_to_signature import EncoderOutput
@@ -14,11 +14,11 @@ from topobridge.io.provenance import build_manifest, build_run_provenance
 
 
 def write_artifact_bundle(
-    output_dir: Union[str, Path],
+    output_dir: str | Path,
     bundle: FieldBundle,
     encoder_output: EncoderOutput,
-    input_file: Optional[Union[str, Path]] = None,
-) -> Dict[str, Any]:
+    input_file: str | Path | None = None,
+) -> dict[str, Any]:
     """Write a complete bridge artifact bundle and return the manifest dict.
 
     Computes fluid magnitude statistics and writes:
@@ -73,8 +73,10 @@ def write_artifact_bundle(
         json.dump(field_contract, f, indent=2, sort_keys=True)
 
     with open(output_dir / "signatures.jsonl", "w", encoding="utf-8") as f:
-        for rec in encoder_output.records:
-            f.write(json.dumps(rec.to_dict(), sort_keys=True) + "\n")
+        f.writelines(
+            json.dumps(rec.to_dict(), sort_keys=True) + "\n"
+            for rec in encoder_output.records
+        )
 
     with open(output_dir / "summary.json", "w", encoding="utf-8") as f:
         json.dump(encoder_output.summary, f, indent=2, sort_keys=True)

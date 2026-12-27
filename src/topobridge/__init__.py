@@ -1,4 +1,5 @@
-"""coldplate-topobridge: Bridge layer between coldplate-design-engine and topostream_stage0_specs.
+"""coldplate-topobridge: Bridge between coldplate-design-engine and
+topostream_stage0_specs.
 
 Stage 1: Read-only ingestion layer.
 

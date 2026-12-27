@@ -3,10 +3,10 @@
 IMPLEMENTED: jsonschema validation for bridge_field_frame and bridge_signature_stream.
 """
 
-from functools import lru_cache
 import hashlib
 import hmac
 import json
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -14,9 +14,19 @@ from topobridge.io.provenance import compute_file_sha256
 
 try:
     import jsonschema
+
     _JSONSCHEMA_AVAILABLE = True
+    _VALIDATION_ERRORS: tuple[type[Exception], ...] = (
+        OSError,
+        ValueError,
+        TypeError,
+        ImportError,
+        jsonschema.ValidationError,
+        jsonschema.SchemaError,
+    )
 except ImportError:
     _JSONSCHEMA_AVAILABLE = False
+    _VALIDATION_ERRORS = (OSError, ValueError, TypeError, ImportError)
 
 
 # Schema file locations relative to this module
@@ -35,14 +45,13 @@ def _load_schema(schema_name: str) -> dict:
     schema_path = _SCHEMA_DIR / f"{schema_name}.schema.json"
     if not schema_path.exists():
         raise FileNotFoundError(
-            f"Schema not found: {schema_path}\n"
-            f"Expected in: {_SCHEMA_DIR}"
+            f"Schema not found: {schema_path}\nExpected in: {_SCHEMA_DIR}"
         )
-    with open(schema_path, "r", encoding="utf-8") as f:
+    with open(schema_path, encoding="utf-8") as f:
         return json.load(f)
 
 
-@lru_cache(maxsize=None)
+@cache
 def _build_validator(schema_path: Path) -> Any:
     """Load, meta-validate, and compile a JSON schema validator once per schema path."""
     schema_name = schema_path.name.removesuffix(".schema.json")
@@ -84,7 +93,7 @@ def validate_field_frame(record: dict) -> None:
 
 
 def validate_signature_record(record: dict) -> None:
-    """Validate one record from signatures.jsonl against bridge_signature_stream.schema.json.
+    """Validate one signatures.jsonl record against bridge_signature_stream schema.
 
     Args:
         record: Dict representing one JSONL line.
@@ -150,7 +159,8 @@ def _verify_manifest_integrity(manifest: dict, bundle_dir: Path) -> list[str]:
 
         if not isinstance(expected_digest, str):
             errors.append(
-                f"Invalid SHA-256 digest type for {fname}: {type(expected_digest).__name__}"
+                f"Invalid SHA-256 digest type for {fname}: "
+                f"{type(expected_digest).__name__}"
             )
             continue
 
@@ -168,7 +178,7 @@ def _verify_manifest_integrity(manifest: dict, bundle_dir: Path) -> list[str]:
     elif all_files_hashed:
         h = hashlib.sha256()
         for fname in sorted(actual_file_hashes.keys()):
-            h.update(f"{fname}:{actual_file_hashes[fname]}".encode("utf-8"))
+            h.update(f"{fname}:{actual_file_hashes[fname]}".encode())
         actual_run_sha = h.hexdigest()
         if not hmac.compare_digest(actual_run_sha, expected_run_sha):
             errors.append(
@@ -200,7 +210,7 @@ def validate_manifest(manifest_path: str | Path) -> dict:
     if not manifest_path.exists():
         raise FileNotFoundError(f"Manifest not found: {manifest_path}")
 
-    with open(manifest_path, "r", encoding="utf-8") as f:
+    with open(manifest_path, encoding="utf-8") as f:
         manifest = json.load(f)
 
     if not isinstance(manifest, dict):
@@ -209,8 +219,11 @@ def validate_manifest(manifest_path: str | Path) -> dict:
         )
 
     required_keys = [
-        "schema_version", "bridge_run_sha256", "input_sha256",
-        "files", "bridge_git_sha",
+        "schema_version",
+        "bridge_run_sha256",
+        "input_sha256",
+        "files",
+        "bridge_git_sha",
     ]
     missing = [k for k in required_keys if k not in manifest]
     if missing:
@@ -232,9 +245,11 @@ def validate_bundle_dir(output_dir: str | Path) -> dict:
     Checks:
     - All expected files exist
     - field_contract.json validates against bridge_field_frame schema
-    - Every non-empty record in signatures.jsonl validates against bridge_signature_stream schema
+    - Every non-empty record in signatures.jsonl validates against
+      bridge_signature_stream schema
     - summary.json parses as a valid JSON object
-    - manifest.json has required keys and all file SHA-256 digests + bridge_run_sha256 match
+    - manifest.json has required keys and all file SHA-256 digests plus
+      bridge_run_sha256 match
 
     Args:
         output_dir: Path to bridge run output directory.
@@ -273,10 +288,10 @@ def validate_bundle_dir(output_dir: str | Path) -> dict:
 
     # Validate field_contract.json schema
     try:
-        with open(output_dir / "field_contract.json", "r", encoding="utf-8") as f:
+        with open(output_dir / "field_contract.json", encoding="utf-8") as f:
             fc = json.load(f)
         validate_field_frame(fc)
-    except Exception as e:
+    except _VALIDATION_ERRORS as e:
         results["errors"].append(f"field_contract.json validation failed: {e}")
 
     # Validate all records in signatures.jsonl
@@ -287,33 +302,33 @@ def validate_bundle_dir(output_dir: str | Path) -> dict:
                 "Install with: pip install jsonschema"
             )
         sig_validator = _get_validator("bridge_signature_stream")
-        with open(output_dir / "signatures.jsonl", "r", encoding="utf-8") as f:
+        with open(output_dir / "signatures.jsonl", encoding="utf-8") as f:
             for line_no, line in enumerate(f, start=1):
                 stripped = line.strip()
                 if stripped:
                     try:
                         rec = json.loads(stripped)
                         sig_validator.validate(rec)
-                    except Exception as e:
+                    except _VALIDATION_ERRORS as e:
                         raise ValueError(f"line {line_no}: {e}") from e
-    except Exception as e:
+    except _VALIDATION_ERRORS as e:
         results["errors"].append(f"signatures.jsonl validation failed: {e}")
 
     # Validate summary.json is a valid JSON object
     try:
-        with open(output_dir / "summary.json", "r", encoding="utf-8") as f:
+        with open(output_dir / "summary.json", encoding="utf-8") as f:
             summary = json.load(f)
         if not isinstance(summary, dict):
             raise ValueError(
                 f"summary.json must be a JSON object, got {type(summary).__name__}"
             )
-    except Exception as e:
+    except _VALIDATION_ERRORS as e:
         results["errors"].append(f"summary.json validation failed: {e}")
 
     # Validate manifest structure, file SHA-256 digests, and bridge_run_sha256
     try:
         validate_manifest(output_dir / "manifest.json")
-    except Exception as e:
+    except _VALIDATION_ERRORS as e:
         results["errors"].append(f"manifest.json validation failed: {e}")
 
     results["valid"] = len(results["errors"]) == 0

@@ -2,8 +2,9 @@
 
 Evaluates the 3-feature physical baseline (`wetted_area_cm2`, `porosity`, `log10_r_h`)
 and `wetted_area_cm2` alone against the 3-feature baseline plus multi-slice TopoBridge
-descriptors (`tb_stack_theta_std_mean`, `tb_stack_grad_mean`, `tb_stack_trans_ratio_mean`)
-under matched regularized Ridge regression and strict leave-one-family-out splits.
+descriptors (`tb_stack_theta_std_mean`, `tb_stack_grad_mean`,
+`tb_stack_trans_ratio_mean`) under matched regularized Ridge regression and strict
+leave-one-family-out splits.
 
 CLAIM TIER: IMPLEMENTED.
 NOT_PROVEN:
@@ -18,7 +19,6 @@ from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
-
 
 PRIMARY_FEATURES: tuple[str, ...] = ("wetted_area_cm2", "porosity", "log10_r_h")
 WETTED_AREA_ONLY_FEATURES: tuple[str, ...] = ("wetted_area_cm2",)
@@ -54,7 +54,7 @@ def _average_ranks(values: np.ndarray) -> np.ndarray:
 
 
 def spearman_rho(x: Sequence[float], y: Sequence[float]) -> float:
-    """Compute Spearman rank correlation coefficient between two equal-length sequences."""
+    """Compute Spearman rank correlation between two equal-length sequences."""
     x_arr = np.asarray(x, dtype=np.float64)
     y_arr = np.asarray(y, dtype=np.float64)
     if x_arr.shape != y_arr.shape or x_arr.ndim != 1:
@@ -135,7 +135,7 @@ def has_all_features(
     candidates: Sequence[dict[str, Any]],
     feature_names: Sequence[str],
 ) -> bool:
-    """Return True iff every candidate has finite non-None values for all feature_names."""
+    """Return True iff all candidates have finite non-None values for feature_names."""
     if not candidates:
         return False
     for cand in candidates:
@@ -226,7 +226,9 @@ def evaluate_lofo_model(
         key=lambda i: (float(y_pred[i]), cand_ids[i]),
     )
     global_best_actual_temp = float(np.min(y))
-    global_top1_regret_k = max(0.0, float(y[global_selected_idx]) - global_best_actual_temp)
+    global_top1_regret_k = max(
+        0.0, float(y[global_selected_idx]) - global_best_actual_temp
+    )
 
     predictions = [
         {
@@ -315,7 +317,7 @@ def _compute_worst_family_regression(
     without_report: dict[str, Any],
     with_report: dict[str, Any],
 ) -> tuple[float, dict[str, float]]:
-    """Compute per-family regret delta (without - with) and worst-family regression (K)."""
+    """Compute per-family regret delta (without - with) and worst regression (K)."""
     per_family_delta: dict[str, float] = {}
     worst_regression = 0.0
     for fam, without_info in without_report["per_family_regret"].items():
@@ -412,8 +414,7 @@ def evaluate_promotion_gate(
         - combined_report["w_mean_family_regret_k"]
     )
     rho_delta_vs_3f = float(
-        combined_report["lofo_spearman_rho"]
-        - baseline_3f_report["lofo_spearman_rho"]
+        combined_report["lofo_spearman_rho"] - baseline_3f_report["lofo_spearman_rho"]
     )
     worst_reg_vs_3f, family_delta_vs_3f = _compute_worst_family_regression(
         baseline_3f_report, combined_report
@@ -428,8 +429,12 @@ def evaluate_promotion_gate(
         "w_gain_vs_baseline_3f_positive": w_gain_vs_3f > 0.0,
         "w_gain_vs_wetted_area_positive": w_gain_vs_area > 0.0,
         "spearman_rho_improved_vs_baseline_3f": rho_delta_vs_3f > 0.0,
-        "zero_worst_family_regression_vs_baseline_3f": worst_reg_vs_3f <= _REGRESSION_TOLERANCE_K,
-        "zero_worst_family_regression_vs_wetted_area": worst_reg_vs_area <= _REGRESSION_TOLERANCE_K,
+        "zero_worst_family_regression_vs_baseline_3f": (
+            worst_reg_vs_3f <= _REGRESSION_TOLERANCE_K
+        ),
+        "zero_worst_family_regression_vs_wetted_area": (
+            worst_reg_vs_area <= _REGRESSION_TOLERANCE_K
+        ),
         "tpms_slice_snr_exceeds_1": snr_ok,
     }
 
@@ -441,27 +446,33 @@ def evaluate_promotion_gate(
         )
     if not checks["w_gain_vs_baseline_3f_positive"]:
         failed_reasons.append(
-            f"W(without) - W(with) vs 3-feature baseline must be > 0.0 K, got {w_gain_vs_3f:.6f} K."
+            "W(without) - W(with) vs 3-feature baseline must be > 0.0 K, "
+            f"got {w_gain_vs_3f:.6f} K."
         )
     if not checks["w_gain_vs_wetted_area_positive"]:
         failed_reasons.append(
-            f"W(without) - W(with) vs wetted_area_cm2 alone must be > 0.0 K, got {w_gain_vs_area:.6f} K."
+            "W(without) - W(with) vs wetted_area_cm2 alone must be > 0.0 K, "
+            f"got {w_gain_vs_area:.6f} K."
         )
     if not checks["spearman_rho_improved_vs_baseline_3f"]:
         failed_reasons.append(
-            f"LOFO Spearman rho must improve over 3-feature baseline, got delta {rho_delta_vs_3f:.6f}."
+            "LOFO Spearman rho must improve over 3-feature baseline, "
+            f"got delta {rho_delta_vs_3f:.6f}."
         )
     if not checks["zero_worst_family_regression_vs_baseline_3f"]:
         failed_reasons.append(
-            f"Worst-family regression vs 3-feature baseline must be 0.0 K, got {worst_reg_vs_3f:.6f} K."
+            "Worst-family regression vs 3-feature baseline must be 0.0 K, "
+            f"got {worst_reg_vs_3f:.6f} K."
         )
     if not checks["zero_worst_family_regression_vs_wetted_area"]:
         failed_reasons.append(
-            f"Worst-family regression vs wetted_area_cm2 alone must be 0.0 K, got {worst_reg_vs_area:.6f} K."
+            "Worst-family regression vs wetted_area_cm2 alone must be 0.0 K, "
+            f"got {worst_reg_vs_area:.6f} K."
         )
     if not checks["tpms_slice_snr_exceeds_1"]:
         failed_reasons.append(
-            f"TPMS slice-to-slice SNR must exceed {TPMS_SNR_THRESHOLD} for both theta_std and grad_mean "
+            f"TPMS slice-to-slice SNR must exceed {TPMS_SNR_THRESHOLD} for both "
+            f"theta_std and grad_mean "
             f"(got theta_std_snr={snr_theta}, grad_mean_snr={snr_grad}); "
             "angle descriptors remain disabled for TPMS ranking."
         )
@@ -586,8 +597,14 @@ def run_lofo_benchmark(
         "gate_verdict": gate_verdict,
         "claim_tier": "IMPLEMENTED",
         "NOT_PROVEN": [
-            "Any surrogate-field improvement does not validate Navier-Stokes CHT performance",
-            "Bridge descriptors are not vortex charges, winding numbers, or TopoStream tokens",
+            (
+                "Any surrogate-field improvement does not validate "
+                "Navier-Stokes CHT performance"
+            ),
+            (
+                "Bridge descriptors are not vortex charges, winding numbers, "
+                "or TopoStream tokens"
+            ),
             "Hardware or bench thermal performance is not claimed",
         ],
     }

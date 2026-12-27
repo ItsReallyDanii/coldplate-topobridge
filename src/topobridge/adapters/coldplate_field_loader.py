@@ -8,7 +8,7 @@ All coldplate-engine artifact schemas are reproduced locally via docs/FIELD_CONT
 """
 
 import json
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -16,8 +16,8 @@ import numpy as np
 
 from topobridge.io.provenance import compute_file_sha256
 
-
 # --- Data structures ---
+
 
 @dataclass
 class FieldProvenance:
@@ -25,6 +25,7 @@ class FieldProvenance:
 
     All fields here correspond to docs/FIELD_CONTRACT.md §3.1.
     """
+
     schema_version: str
     source_repo: str
     source_stage: str
@@ -54,6 +55,7 @@ class FieldBundle:
         input_path: path to source .npz file
         input_sha256: SHA-256 of source file bytes
     """
+
     u: np.ndarray
     v: np.ndarray
     solid_mask: np.ndarray
@@ -68,6 +70,7 @@ class FieldBundle:
 
 
 # --- Public API ---
+
 
 def load_field_bundle(
     artifact_path: str,
@@ -117,9 +120,7 @@ def load_field_bundle(
     if u.ndim != 2:
         raise ValueError(f"'u' must be 2D, got shape {u.shape}")
     if v.shape != u.shape:
-        raise ValueError(
-            f"'v' shape {v.shape} does not match 'u' shape {u.shape}"
-        )
+        raise ValueError(f"'v' shape {v.shape} does not match 'u' shape {u.shape}")
     if solid_mask.shape != u.shape:
         raise ValueError(
             f"'solid_mask' shape {solid_mask.shape} does not match 'u' shape {u.shape}"
@@ -138,9 +139,7 @@ def load_field_bundle(
     # solid_mask value check
     unique_vals = np.unique(solid_mask)
     if not set(unique_vals.tolist()).issubset({0, 1}):
-        raise ValueError(
-            f"'solid_mask' must contain only 0 and 1. Got: {unique_vals}"
-        )
+        raise ValueError(f"'solid_mask' must contain only 0 and 1. Got: {unique_vals}")
 
     # Load provenance sidecar
     provenance = _load_provenance(artifact_path, sidecar_path, u.shape)
@@ -158,20 +157,17 @@ def load_field_bundle(
 
 # --- Internal helpers ---
 
+
 def _coerce_float64(arr: np.ndarray, name: str) -> np.ndarray:
     if arr.dtype in (np.float32, np.float64):
         return arr.astype(np.float64)
-    raise ValueError(
-        f"'{name}' must be float32 or float64, got {arr.dtype}"
-    )
+    raise ValueError(f"'{name}' must be float32 or float64, got {arr.dtype}")
 
 
 def _coerce_uint8(arr: np.ndarray, name: str) -> np.ndarray:
     if arr.dtype in (np.uint8, np.int32, np.int64, np.bool_):
         return arr.astype(np.uint8)
-    raise ValueError(
-        f"'{name}' must be uint8, int, or bool, got {arr.dtype}"
-    )
+    raise ValueError(f"'{name}' must be uint8, int, or bool, got {arr.dtype}")
 
 
 def _load_provenance(
@@ -196,20 +192,23 @@ def _load_provenance(
             f"Create a .meta.json following docs/FIELD_CONTRACT.md §3.1"
         )
 
-    with open(sidecar, "r", encoding="utf-8") as f:
+    with open(sidecar, encoding="utf-8") as f:
         meta = json.load(f)
 
     # Validate required fields
     required = [
-        "schema_version", "source_repo", "source_stage",
-        "source_artifact", "preprocessing", "grid_nx", "grid_ny",
+        "schema_version",
+        "source_repo",
+        "source_stage",
+        "source_artifact",
+        "preprocessing",
+        "grid_nx",
+        "grid_ny",
         "field_frozen_at",
     ]
     missing = [k for k in required if k not in meta]
     if missing:
-        raise ValueError(
-            f"Provenance sidecar missing required fields: {missing}"
-        )
+        raise ValueError(f"Provenance sidecar missing required fields: {missing}")
 
     # Cross-check grid shape
     ny, nx = array_shape

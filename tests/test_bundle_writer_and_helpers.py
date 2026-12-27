@@ -124,7 +124,9 @@ class TestBundleWriter:
         validation = validate_bundle_dir(out_dir)
         assert validation["valid"], validation["errors"]
 
-    def test_cli_run_and_stage4_emit_valid_deterministic_bundles(self, tmp_path, capsys):
+    def test_cli_run_and_stage4_emit_valid_deterministic_bundles(
+        self, tmp_path, capsys
+    ):
         run_in = tmp_path / "run_in"
         run_in.mkdir(exist_ok=True)
         npz_path = _write_2d_field(run_in)
@@ -132,13 +134,17 @@ class TestBundleWriter:
 
         run_out_1 = tmp_path / "run_out_1"
         run_out_2 = tmp_path / "run_out_2"
-        rc1 = cmd_run(parser.parse_args(["run", str(npz_path), "--output", str(run_out_1)]))
+        rc1 = cmd_run(
+            parser.parse_args(["run", str(npz_path), "--output", str(run_out_1)])
+        )
         out_text = capsys.readouterr().out
         assert rc1 == 0
         assert "[bridge:run] Artifact bundle written to:" in out_text
         assert "[bridge:run] Run SHA256:" in out_text
 
-        rc2 = cmd_run(parser.parse_args(["run", str(npz_path), "--output", str(run_out_2)]))
+        rc2 = cmd_run(
+            parser.parse_args(["run", str(npz_path), "--output", str(run_out_2)])
+        )
         assert rc2 == 0
         for fname in ("field_contract.json", "signatures.jsonl", "summary.json"):
             assert (run_out_1 / fname).read_bytes() == (run_out_2 / fname).read_bytes()
@@ -200,7 +206,9 @@ class TestConsolidatedHelpers:
             assert provenance.get_bridge_git_status() is None
 
         with patch.object(
-            provenance.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 5)
+            provenance.subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired("git", 5),
         ):
             assert provenance.get_bridge_git_sha() is None
             assert provenance.get_bridge_git_status() is None

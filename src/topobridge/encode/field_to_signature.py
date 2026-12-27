@@ -10,13 +10,12 @@ See GUARDRAILS.md and docs/UNCERTAINTIES.md for what is and is not claimed.
 
 import hashlib
 import json
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 from typing import Any
 
 import numpy as np
 
 from topobridge.adapters.coldplate_field_loader import FieldBundle
-
 
 # Default low-signal threshold as fraction of max magnitude
 _DEFAULT_LOW_SIGNAL_FRACTION = 0.01
@@ -36,6 +35,7 @@ class SignatureRecord:
 
     Fields correspond exactly to bridge_signature_stream.schema.json.
     """
+
     schema_version: str
     bridge_schema_id: str
     record_id: str
@@ -54,10 +54,11 @@ class SignatureRecord:
 @dataclass
 class EncoderOutput:
     """Complete output from field_to_signatures()."""
+
     records: list[SignatureRecord]
-    theta_field: np.ndarray         # (ny, nx), nan where solid or low-signal
-    low_signal_mask: np.ndarray     # (ny, nx) bool
-    magnitude_field: np.ndarray     # (ny, nx) float64
+    theta_field: np.ndarray  # (ny, nx), nan where solid or low-signal
+    low_signal_mask: np.ndarray  # (ny, nx) bool
+    magnitude_field: np.ndarray  # (ny, nx) float64
     low_signal_threshold: float
     summary: dict[str, Any]
 
@@ -111,7 +112,7 @@ def field_to_signatures(
         # Entire transverse field is at or below machine-epsilon noise.
         # Mark all non-solid pixels as low-signal.
         threshold = max_mag  # record the actual max for provenance
-        low_signal_mask = (~solid_mask)  # all fluid pixels
+        low_signal_mask = ~solid_mask  # all fluid pixels
     else:
         threshold = low_signal_threshold_fraction * max_mag
         # Low-signal: fluid pixels only (solid already excluded from analysis)
@@ -136,25 +137,24 @@ def field_to_signatures(
                 is_low_sig = bool(low_signal_mask[i, j])
                 mag = float(magnitude_field[i, j])
 
-                if is_solid or is_low_sig:
-                    theta_val = None
-                else:
-                    theta_val = float(theta_field[i, j])
+                theta_val = None if is_solid or is_low_sig else float(theta_field[i, j])
 
                 sc_val = float(scalar[i, j]) if scalar is not None else None
 
-                records.append(SignatureRecord(
-                    schema_version="1.0.0",
-                    bridge_schema_id="bridge_signature_stream",
-                    record_id=rec_id,
-                    i=i,
-                    j=j,
-                    is_solid=is_solid,
-                    is_low_signal=is_low_sig,
-                    theta_bridge=theta_val,
-                    magnitude=mag,
-                    scalar=sc_val,
-                ))
+                records.append(
+                    SignatureRecord(
+                        schema_version="1.0.0",
+                        bridge_schema_id="bridge_signature_stream",
+                        record_id=rec_id,
+                        i=i,
+                        j=j,
+                        is_solid=is_solid,
+                        is_low_signal=is_low_sig,
+                        theta_bridge=theta_val,
+                        magnitude=mag,
+                        scalar=sc_val,
+                    )
+                )
 
     # Step 5: Summary statistics
     # Only computed over active (non-solid, non-low-signal) pixels
@@ -179,7 +179,9 @@ def field_to_signatures(
         # Use non-nan gradients only
         grad_mag = np.sqrt(grad_i**2 + grad_j**2)
         valid_grad = np.isfinite(grad_mag) & active_mask
-        gradient_mean = float(np.mean(grad_mag[valid_grad])) if valid_grad.any() else 0.0
+        gradient_mean = (
+            float(np.mean(grad_mag[valid_grad])) if valid_grad.any() else 0.0
+        )
         gradient_max = float(np.max(grad_mag[valid_grad])) if valid_grad.any() else 0.0
     else:
         theta_mean = 0.0
@@ -208,7 +210,9 @@ def field_to_signatures(
         "n_low_signal_pixels": n_low_signal,
         "n_active_pixels": n_active,
         "solid_fraction": n_solid / n_total,
-        "low_signal_fraction": n_low_signal / (n_total - n_solid) if (n_total - n_solid) > 0 else 0.0,
+        "low_signal_fraction": n_low_signal / (n_total - n_solid)
+        if (n_total - n_solid) > 0
+        else 0.0,
         "active_fraction": n_active / n_total,
         "low_signal_threshold": float(threshold),
         "theta_stats": {
@@ -236,8 +240,9 @@ def field_to_signatures(
             "Correspondence between gradient_stats and flow topology",
             "Equivalence with TopoStream token semantics",
         ],
-        # Transverse-to-axial ratio: present only when scalar (axial) field is available.
-        # This is the correct G5 gate criterion for Darcy fields with zero transverse flow.
+        # Transverse-to-axial ratio: present only when scalar (axial) field is
+        # available. This is the correct G5 gate criterion for Darcy fields with
+        # zero transverse flow.
         # Value < 1e-5 indicates the transverse field is at machine-epsilon noise level.
         # NOT a physical claim — a numerical validity check for atan2 inputs.
         "transverse_max_ratio": transverse_max_ratio,
@@ -261,6 +266,7 @@ _TRANSVERSE_VALIDITY_THRESHOLD = 1e-5
 @dataclass
 class StackEncoderOutput:
     """Complete output from encode_field_stack() across an axial stack of slices."""
+
     slice_indices: list[int]
     slice_axis: str
     slice_outputs: list[EncoderOutput]
@@ -307,7 +313,9 @@ def encode_field_stack(
         resolved_indices = [int(i) for i in slice_indices]
 
     # Sort deterministically by slice_index so aggregation is order-invariant.
-    ordered_pairs = sorted(zip(resolved_indices, bundles), key=lambda item: item[0])
+    ordered_pairs = sorted(
+        zip(resolved_indices, bundles, strict=True), key=lambda item: item[0]
+    )
     sorted_indices = [idx for idx, _ in ordered_pairs]
     sorted_bundles = [b for _, b in ordered_pairs]
 
@@ -321,7 +329,7 @@ def encode_field_stack(
     low_sig_fracs: list[float] = []
     zero_transverse_slices: list[int] = []
 
-    for sidx, bundle in zip(sorted_indices, sorted_bundles):
+    for sidx, bundle in zip(sorted_indices, sorted_bundles, strict=True):
         enc = field_to_signatures(
             bundle,
             low_signal_threshold_fraction=low_signal_threshold_fraction,
@@ -351,32 +359,30 @@ def encode_field_stack(
                 is_zero_trans = True
                 zero_transverse_slices.append(sidx)
 
-        per_slice_summaries.append({
-            "slice_index": sidx,
-            "input_sha256": s["input_sha256"],
-            "grid_shape": s["grid_shape"],
-            "n_active_pixels": s["n_active_pixels"],
-            "n_solid_pixels": s["n_solid_pixels"],
-            "n_low_signal_pixels": s["n_low_signal_pixels"],
-            "solid_fraction": s_frac,
-            "active_fraction": a_frac,
-            "low_signal_fraction": ls_frac,
-            "theta_std": t_std,
-            "grad_mean": g_mean,
-            "transverse_max_ratio": float(t_ratio) if t_ratio is not None else None,
-            "zero_transverse_flow": is_zero_trans,
-        })
+        per_slice_summaries.append(
+            {
+                "slice_index": sidx,
+                "input_sha256": s["input_sha256"],
+                "grid_shape": s["grid_shape"],
+                "n_active_pixels": s["n_active_pixels"],
+                "n_solid_pixels": s["n_solid_pixels"],
+                "n_low_signal_pixels": s["n_low_signal_pixels"],
+                "solid_fraction": s_frac,
+                "active_fraction": a_frac,
+                "low_signal_fraction": ls_frac,
+                "theta_std": t_std,
+                "grad_mean": g_mean,
+                "transverse_max_ratio": float(t_ratio) if t_ratio is not None else None,
+                "zero_transverse_flow": is_zero_trans,
+            }
+        )
 
     tb_stack_theta_std_mean = float(np.mean(theta_stds))
     tb_stack_theta_std_std = float(np.std(theta_stds))
     tb_stack_grad_mean = float(np.mean(grad_means))
     tb_stack_grad_std = float(np.std(grad_means))
-    tb_stack_trans_ratio_mean = (
-        float(np.mean(trans_ratios)) if trans_ratios else None
-    )
-    tb_stack_trans_ratio_max = (
-        float(np.max(trans_ratios)) if trans_ratios else None
-    )
+    tb_stack_trans_ratio_mean = float(np.mean(trans_ratios)) if trans_ratios else None
+    tb_stack_trans_ratio_max = float(np.max(trans_ratios)) if trans_ratios else None
 
     canonical_payload = {
         "slice_axis": slice_axis,
@@ -438,8 +444,14 @@ def encode_field_stack(
         "NOT_PROVEN": [
             "Any physical interpretation of bridge signatures or stack descriptors",
             "Correspondence between gradient_stats and flow topology",
-            "Equivalence with TopoStream token semantics, vortex charges, or winding numbers",
-            "Navier-Stokes CHT predictive validity without passing the LOFO promotion gate",
+            (
+                "Equivalence with TopoStream token semantics, vortex charges, "
+                "or winding numbers"
+            ),
+            (
+                "Navier-Stokes CHT predictive validity without passing the "
+                "LOFO promotion gate"
+            ),
         ],
     }
 
@@ -454,5 +466,5 @@ def encode_field_stack(
 
 def _deterministic_record_id(input_sha256: str, i: int, j: int) -> str:
     """Compute deterministic 16-char hex ID for a spatial record."""
-    h = hashlib.sha256(f"{input_sha256}:{i}:{j}".encode("utf-8"))
+    h = hashlib.sha256(f"{input_sha256}:{i}:{j}".encode())
     return h.hexdigest()[:16]

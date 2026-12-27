@@ -4,7 +4,6 @@ import json
 import subprocess
 from pathlib import Path
 
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "sync_main_ruleset.sh"
 RULESET = REPO_ROOT / ".github" / "rulesets" / "main.json"
@@ -27,7 +26,9 @@ def test_local_ruleset_fails_when_check_name_diverges(tmp_path):
     bad_ruleset = json.loads(RULESET.read_text(encoding="utf-8"))
     for rule in bad_ruleset["rules"]:
         if rule["type"] == "required_status_checks":
-            rule["parameters"]["required_status_checks"] = [{"context": "wrong-check-name"}]
+            rule["parameters"]["required_status_checks"] = [
+                {"context": "wrong-check-name"}
+            ]
 
     bad_path = tmp_path / "main.json"
     bad_path.write_text(json.dumps(bad_ruleset), encoding="utf-8")
@@ -153,7 +154,9 @@ def test_drift_audit_workflow_is_read_only_and_scheduled():
     assert "workflow_dispatch:" in text
     assert "pull_request:" not in text
     assert "contents: read" in text
-    assert './scripts/sync_main_ruleset.sh --check --repo "${GITHUB_REPOSITORY}"' in text
+    assert (
+        './scripts/sync_main_ruleset.sh --check --repo "${GITHUB_REPOSITORY}"' in text
+    )
     assert "GH_TOKEN: ${{ github.token }}" in text
 
     try:

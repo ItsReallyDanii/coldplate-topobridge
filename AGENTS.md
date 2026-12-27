@@ -1,14 +1,40 @@
 # AGENTS.md
 
-Instructions for developers and coding agents working in `coldplate-topobridge`.
+Instructions for developers, automated agents, and contributors working in `coldplate-topobridge`.
+
+## Repository Guardrails
+
+- Preserve deterministic output hashes and existing runtime behavior.
+- Preserve the `AMBIGUOUS` pilot framing and claim boundaries documented in `CLAUDE.md`, `CLAIM_TIERS.md`, and `.agent/GUARDRAILS.md`.
+- Do not disable lint rules, add broad `# noqa` suppressions, or skip pre-commit hooks to make checks pass.
+- Lint and formatting checks are scoped to `src/` and `tests/` (experimental scripts in `experiments/` and `scripts/` are out of scope).
+- See `.agent/WORKFLOWS.md` for bridge CLI usage and artifact validation workflows.
 
 ## Local Setup and CI Verification
 
-Run the following commands from the repository root before pushing changes. These match the checks enforced by `.github/workflows/ci.yml` on pull requests and pushes to `main` (Python 3.11+):
+Install the package with development dependencies (including `pytest`, `ruff`, and `pre-commit`):
 
 ```bash
-# Install the package and dev dependencies in editable mode
 pip install -e ".[dev]"
+```
+
+Install the local pre-commit hooks:
+
+```bash
+pre-commit install
+```
+
+Run the following verification commands from the repository root before committing or pushing changes. The test, catalog, and ruleset checks match `.github/workflows/ci.yml` on pull requests and pushes to `main` (Python 3.11+):
+
+```bash
+# Lint src/ and tests/
+ruff check src tests
+
+# Check formatting across src/ and tests/
+ruff format --check src tests
+
+# Run all configured pre-commit hooks
+pre-commit run --all-files
 
 # Run the full test suite with coverage output
 pytest --cov=topobridge
@@ -32,8 +58,3 @@ All commands must exit with status `0`. Do not skip or weaken existing tests in 
 ./scripts/sync_main_ruleset.sh --apply
 ./scripts/sync_main_ruleset.sh --check
 ```
-
-## Project Guardrails and Workflows
-
-- See `CLAUDE.md` and `.agent/GUARDRAILS.md` for claim-tier and scope guardrails.
-- See `.agent/WORKFLOWS.md` for bridge CLI usage and artifact validation workflows.
