@@ -23,6 +23,7 @@ DOMAIN_Y_MIN = -0.6
 DOMAIN_Y_MAX = 0.6
 STRAIGHT_CHANNEL_HEIGHT = 0.8
 _ZIP_TIMESTAMP = (2026, 3, 11, 0, 0, 0)
+FIXED_FROZEN_AT = "2026-03-11T00:00:00Z"
 
 
 def _variable_height_channel_streamfunction(
@@ -68,6 +69,127 @@ def _make_cell_centered_grid(
     y = np.linspace(DOMAIN_Y_MIN + 0.5 * dy, DOMAIN_Y_MAX - 0.5 * dy, ny, dtype=np.float64)
     x2d, y2d = np.meshgrid(x, y)
     return x, y, x2d, y2d
+
+
+def _circular_obstruction_channel(
+    nx: int,
+    ny: int,
+    obstacle_cx: float,
+    obstacle_cy: float,
+    obstacle_radius: float,
+    *,
+    dipole_u_coeff: float,
+    dipole_v_coeff: float,
+    wake_strength: float,
+    wake_x_offset_radii: float,
+    wake_x_scale: float,
+    wake_y_scale: float,
+    gap_boost: float,
+    gap_y_scale: float,
+    gap_x_scale: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Synthetic Poiseuille + dipole + wake + gap-boost field around one circular obstacle."""
+    _, _, x2d, y2d = _make_cell_centered_grid(nx=nx, ny=ny)
+    half_height = 0.5 * STRAIGHT_CHANNEL_HEIGHT
+    fluid_channel = np.abs(y2d) <= half_height
+
+    dx = x2d - obstacle_cx
+    dy = y2d - obstacle_cy
+    radius = np.sqrt(dx**2 + dy**2)
+    theta = np.arctan2(dy, dx)
+    obstacle_mask = radius <= obstacle_radius
+
+    eta = np.zeros_like(y2d, dtype=np.float64)
+    eta[fluid_channel] = y2d[fluid_channel] / half_height
+    u_base = np.zeros_like(y2d, dtype=np.float64)
+    u_base[fluid_channel] = 1.0 - eta[fluid_channel] ** 2
+
+    ratio = (obstacle_radius**2) / np.maximum(radius**2, obstacle_radius**2 * 1.0001)
+    u = u_base * (1.0 - dipole_u_coeff * ratio * np.cos(2.0 * theta))
+    v = -dipole_v_coeff * u_base * ratio * np.sin(2.0 * theta)
+
+    wake = 1.0 - (
+        wake_strength
+        * np.exp(
+            -((x2d - (obstacle_cx + wake_x_offset_radii * obstacle_radius)) / wake_x_scale) ** 2
+        )
+        * np.exp(-((y2d - obstacle_cy) / wake_y_scale) ** 2)
+        * (x2d > obstacle_cx)
+    )
+    gap_enhancement = 1.0 + (
+        gap_boost
+        * np.exp(-((np.abs(dy) - obstacle_radius) / gap_y_scale) ** 2)
+        * np.exp(-(dx / gap_x_scale) ** 2)
+    )
+
+    fluid_mask = fluid_channel & (~obstacle_mask)
+    u = np.clip(u * wake * gap_enhancement, 0.0, 2.0)
+    v = np.clip(v * wake, -1.0, 1.0)
+    u[~fluid_mask] = 0.0
+    v[~fluid_mask] = 0.0
+    solid_mask = (~fluid_mask).astype(np.uint8)
+    return u.astype(np.float64), v.astype(np.float64), solid_mask
+
+
+def _build_sidecar_meta(
+    *,
+    source_stage: str,
+    source_artifact: str,
+    git_sha: str | None,
+    preprocessing: Iterable[str],
+    nx: int,
+    ny: int,
+    experiment_label: str,
+    experiment_id: str,
+    case_id: str,
+    geometry_case: str,
+    provenance_class: str,
+    description: str,
+    physics_note: str,
+    scope_guardrails: Iterable[str],
+    geometry_parameters: dict[str, object] | None = None,
+    extra_domain_bounds: dict[str, object] | None = None,
+    extra_case_fields: dict[str, object] | None = None,
+) -> dict[str, object]:
+    """Assemble the shared sidecar metadata envelope for sandbox field artifacts."""
+    domain_bounds: dict[str, object] = {
+        "x_min": DOMAIN_X_MIN,
+        "x_max": DOMAIN_X_MAX,
+        "y_min": DOMAIN_Y_MIN,
+        "y_max": DOMAIN_Y_MAX,
+    }
+    if extra_domain_bounds:
+        domain_bounds.update(extra_domain_bounds)
+
+    experimental_case: dict[str, object] = {
+        "experiment_label": experiment_label,
+        "experiment_id": experiment_id,
+        "case_id": case_id,
+        "geometry_case": geometry_case,
+        "provenance_class": provenance_class,
+        "description": description,
+        "physics_note": physics_note,
+        "domain_bounds": domain_bounds,
+        "geometry_parameters": dict(geometry_parameters) if geometry_parameters else {},
+    }
+    if extra_case_fields:
+        experimental_case.update(extra_case_fields)
+    experimental_case["scope_guardrails"] = list(scope_guardrails)
+
+    return {
+        "schema_version": "1.0.0",
+        "source_repo": "coldplate-topobridge",
+        "source_stage": source_stage,
+        "source_artifact": source_artifact,
+        "source_commit": git_sha,
+        "preprocessing": list(preprocessing),
+        "grid_nx": nx,
+        "grid_ny": ny,
+        "grid_dx": (DOMAIN_X_MAX - DOMAIN_X_MIN) / nx,
+        "grid_dy": (DOMAIN_Y_MAX - DOMAIN_Y_MIN) / ny,
+        "field_frozen_at": FIXED_FROZEN_AT,
+        "experimental_case": experimental_case,
+    }
 
 
 def _write_deterministic_npz(path: Path, arrays: dict[str, np.ndarray]) -> None:

@@ -20,11 +20,10 @@ if str(EXPERIMENTS_ROOT) not in sys.path:
     sys.path.insert(0, str(EXPERIMENTS_ROOT))
 
 from _common import (
-    DOMAIN_X_MAX,
-    DOMAIN_X_MIN,
-    DOMAIN_Y_MAX,
-    DOMAIN_Y_MIN,
+    FIXED_FROZEN_AT,
     STRAIGHT_CHANNEL_HEIGHT,
+    _build_sidecar_meta,
+    _circular_obstruction_channel,
     _get_repo_git_sha,
     _make_cell_centered_grid,
     _variable_height_channel_streamfunction,
@@ -35,7 +34,6 @@ from _common import (
 
 EXPERIMENT_LABEL = "EXPERIMENTAL_SANDBOX_ANALYTICAL_2D_CRITIC"
 EXPERIMENT_ID = "analytical_2d_critic_v1"
-FIXED_FROZEN_AT = "2026-03-11T00:00:00Z"
 DEFAULT_NX = 96
 DEFAULT_NY = 64
 
@@ -199,46 +197,25 @@ def _build_constricted_channel_case(nx: int, ny: int) -> dict[str, object]:
 
 
 def _build_single_obstruction_case(nx: int, ny: int) -> dict[str, object]:
-    _, _, x2d, y2d = _make_cell_centered_grid(nx=nx, ny=ny)
-    half_height = 0.5 * STRAIGHT_CHANNEL_HEIGHT
-    fluid_channel = np.abs(y2d) <= half_height
-
     obstacle_cx = 0.48
     obstacle_cy = 0.0
     obstacle_radius = 0.11
-    dx = x2d - obstacle_cx
-    dy = y2d - obstacle_cy
-    radius = np.sqrt(dx**2 + dy**2)
-    theta = np.arctan2(dy, dx)
-    obstacle_mask = radius <= obstacle_radius
-
-    eta = np.zeros_like(y2d, dtype=np.float64)
-    eta[fluid_channel] = y2d[fluid_channel] / half_height
-    u_base = np.zeros_like(y2d, dtype=np.float64)
-    u_base[fluid_channel] = 1.0 - eta[fluid_channel] ** 2
-
-    ratio = (obstacle_radius**2) / np.maximum(radius**2, obstacle_radius**2 * 1.0001)
-    u = u_base * (1.0 - 0.55 * ratio * np.cos(2.0 * theta))
-    v = -0.65 * u_base * ratio * np.sin(2.0 * theta)
-
-    wake = 1.0 - (
-        0.35
-        * np.exp(-((x2d - (obstacle_cx + 1.5 * obstacle_radius)) / 0.16) ** 2)
-        * np.exp(-(y2d / 0.10) ** 2)
-        * (x2d > obstacle_cx)
+    u, v, solid_mask = _circular_obstruction_channel(
+        nx=nx,
+        ny=ny,
+        obstacle_cx=obstacle_cx,
+        obstacle_cy=obstacle_cy,
+        obstacle_radius=obstacle_radius,
+        dipole_u_coeff=0.55,
+        dipole_v_coeff=0.65,
+        wake_strength=0.35,
+        wake_x_offset_radii=1.5,
+        wake_x_scale=0.16,
+        wake_y_scale=0.10,
+        gap_boost=0.30,
+        gap_y_scale=0.05,
+        gap_x_scale=0.20,
     )
-    gap_boost = 1.0 + (
-        0.30
-        * np.exp(-((np.abs(dy) - obstacle_radius) / 0.05) ** 2)
-        * np.exp(-(dx / 0.20) ** 2)
-    )
-
-    fluid_mask = fluid_channel & (~obstacle_mask)
-    u = np.clip(u * wake * gap_boost, 0.0, 2.0)
-    v = np.clip(v * wake, -1.0, 1.0)
-    u[~fluid_mask] = 0.0
-    v[~fluid_mask] = 0.0
-    solid_mask = (~fluid_mask).astype(np.uint8)
 
     def build_meta(npz_path: Path, git_sha: str | None) -> dict[str, object]:
         return _base_meta(
@@ -295,44 +272,31 @@ def _base_meta(
     source_artifact: str,
     geometry_parameters: dict[str, object] | None = None,
 ) -> dict[str, object]:
-    return {
-        "schema_version": "1.0.0",
-        "source_repo": "coldplate-topobridge",
-        "source_stage": "experimental_analytical_2d_critic",
-        "source_artifact": source_artifact,
-        "source_commit": git_sha,
-        "preprocessing": [
+    return _build_sidecar_meta(
+        source_stage="experimental_analytical_2d_critic",
+        source_artifact=source_artifact,
+        git_sha=git_sha,
+        preprocessing=[
             "EXPERIMENTAL_SANDBOX",
             "analytical_2d_critic_case_generation",
         ],
-        "grid_nx": nx,
-        "grid_ny": ny,
-        "grid_dx": (DOMAIN_X_MAX - DOMAIN_X_MIN) / nx,
-        "grid_dy": (DOMAIN_Y_MAX - DOMAIN_Y_MIN) / ny,
-        "field_frozen_at": FIXED_FROZEN_AT,
-        "experimental_case": {
-            "experiment_label": EXPERIMENT_LABEL,
-            "experiment_id": EXPERIMENT_ID,
-            "case_id": case_id,
-            "geometry_case": geometry_case,
-            "provenance_class": provenance_class,
-            "description": description,
-            "physics_note": physics_note,
-            "domain_bounds": {
-                "x_min": DOMAIN_X_MIN,
-                "x_max": DOMAIN_X_MAX,
-                "y_min": DOMAIN_Y_MIN,
-                "y_max": DOMAIN_Y_MAX,
-            },
-            "geometry_parameters": geometry_parameters or {},
-            "scope_guardrails": [
-                "EXPERIMENTAL_SANDBOX only",
-                "No TopoStream semantic integration",
-                "No TPMS ranking claim",
-                "No claim that descriptor structure equals real vortices",
-            ],
-        },
-    }
+        nx=nx,
+        ny=ny,
+        experiment_label=EXPERIMENT_LABEL,
+        experiment_id=EXPERIMENT_ID,
+        case_id=case_id,
+        geometry_case=geometry_case,
+        provenance_class=provenance_class,
+        description=description,
+        physics_note=physics_note,
+        geometry_parameters=geometry_parameters,
+        scope_guardrails=[
+            "EXPERIMENTAL_SANDBOX only",
+            "No TopoStream semantic integration",
+            "No TPMS ranking claim",
+            "No claim that descriptor structure equals real vortices",
+        ],
+    )
 
 
 def _format_rows(artifacts: Iterable[CaseArtifact]) -> list[str]:
