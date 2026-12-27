@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List
 
 from extract_descriptors import DEFAULT_LOW_SIGNAL_THRESHOLD
 from generate_stack import (
@@ -39,7 +39,7 @@ class RobustnessVariant:
     low_signal_threshold: float = DEFAULT_LOW_SIGNAL_THRESHOLD
     perturbation_config: PerturbationConfig = field(default_factory=PerturbationConfig)
 
-    def run_parameters(self) -> Dict[str, object]:
+    def run_parameters(self) -> dict[str, object]:
         return {
             "grid_nx": self.nx,
             "grid_ny": self.ny,
@@ -51,9 +51,9 @@ class RobustnessVariant:
 
 def run_robustness_pass(
     output_root: Path,
-    variants: List[RobustnessVariant | Dict[str, object]] | None = None,
+    variants: list[RobustnessVariant | dict[str, object]] | None = None,
     baseline_variant_id: str = DEFAULT_BASELINE_VARIANT_ID,
-) -> Dict[str, object]:
+) -> dict[str, object]:
     """Run bounded parameter sweeps and summarize ordering stability."""
     output_root = Path(output_root).resolve()
     output_root.mkdir(parents=True, exist_ok=True)
@@ -245,7 +245,7 @@ def run_robustness_pass(
     return summary
 
 
-def _default_variants() -> List[RobustnessVariant]:
+def _default_variants() -> list[RobustnessVariant]:
     return [
         RobustnessVariant(
             variant_id="baseline",
@@ -305,9 +305,9 @@ def _default_variants() -> List[RobustnessVariant]:
 
 
 def _normalize_variants(
-    variants: List[RobustnessVariant | Dict[str, object]],
+    variants: list[RobustnessVariant | dict[str, object]],
     baseline_variant_id: str,
-) -> List[RobustnessVariant]:
+) -> list[RobustnessVariant]:
     normalized = [_coerce_variant(variant) for variant in variants]
     if not normalized:
         raise ValueError("At least one robustness variant is required.")
@@ -322,7 +322,7 @@ def _normalize_variants(
     return normalized
 
 
-def _coerce_variant(variant: RobustnessVariant | Dict[str, object]) -> RobustnessVariant:
+def _coerce_variant(variant: RobustnessVariant | dict[str, object]) -> RobustnessVariant:
     if isinstance(variant, RobustnessVariant):
         return variant
     return RobustnessVariant(
@@ -341,21 +341,21 @@ def _coerce_variant(variant: RobustnessVariant | Dict[str, object]) -> Robustnes
     )
 
 
-def _case_score_map(critic_summary: Dict[str, object]) -> Dict[str, float]:
+def _case_score_map(critic_summary: dict[str, object]) -> dict[str, float]:
     return {
         row["case_id"]: float(row["stack_complexity_index"])
         for row in critic_summary["case_summaries"]
     }
 
 
-def _case_token_map(critic_summary: Dict[str, object]) -> Dict[str, List[str]]:
+def _case_token_map(critic_summary: dict[str, object]) -> dict[str, list[str]]:
     return {
         row["case_id"]: list(row["descriptor_tokens"])
         for row in critic_summary["case_summaries"]
     }
 
 
-def _case_provenance_map(critic_summary: Dict[str, object]) -> Dict[str, str]:
+def _case_provenance_map(critic_summary: dict[str, object]) -> dict[str, str]:
     return {
         row["case_id"]: str(row["provenance_class"])
         for row in critic_summary["case_summaries"]
@@ -363,9 +363,9 @@ def _case_provenance_map(critic_summary: Dict[str, object]) -> Dict[str, str]:
 
 
 def _pairwise_ordering_flips(
-    baseline_ordering: List[str],
-    observed_ordering: List[str],
-) -> List[Dict[str, object]]:
+    baseline_ordering: list[str],
+    observed_ordering: list[str],
+) -> list[dict[str, object]]:
     observed_positions = {case_id: index for index, case_id in enumerate(observed_ordering)}
     flips = []
     for left_index, left_case in enumerate(baseline_ordering):
@@ -381,7 +381,7 @@ def _pairwise_ordering_flips(
     return flips
 
 
-def _documented_gap_metrics(score_map: Dict[str, float]) -> Dict[str, float | bool]:
+def _documented_gap_metrics(score_map: dict[str, float]) -> dict[str, float | bool]:
     obstruction_minus_straight = float(
         score_map["obstruction_stack"] - score_map["straight_stack"]
     )
@@ -399,9 +399,9 @@ def _documented_gap_metrics(score_map: Dict[str, float]) -> Dict[str, float | bo
 
 
 def _token_changes(
-    baseline_tokens: Dict[str, List[str]],
-    observed_tokens: Dict[str, List[str]],
-) -> Dict[str, Dict[str, List[str]]]:
+    baseline_tokens: dict[str, list[str]],
+    observed_tokens: dict[str, list[str]],
+) -> dict[str, dict[str, list[str]]]:
     changes = {}
     for case_id, tokens in baseline_tokens.items():
         baseline_set = set(tokens)
@@ -414,13 +414,13 @@ def _token_changes(
     return changes
 
 
-def _write_json(path: Path, payload: Dict[str, object]) -> None:
+def _write_json(path: Path, payload: dict[str, object]) -> None:
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         json.dump(payload, handle, indent=2, sort_keys=True)
         handle.write("\n")
 
 
-def _format_cli_rows(summary: Dict[str, object]) -> Iterable[str]:
+def _format_cli_rows(summary: dict[str, object]) -> Iterable[str]:
     robustness_summary = summary["robustness_summary"]
     yield ROBUSTNESS_LABEL
     yield (
