@@ -12,7 +12,7 @@ import hashlib
 import json
 from dataclasses import dataclass, asdict
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Any
 
 import numpy as np
 
@@ -44,23 +44,23 @@ class SignatureRecord:
     j: int
     is_solid: bool
     is_low_signal: bool
-    theta_bridge: Optional[float]  # None if solid or low-signal
+    theta_bridge: float | None  # None if solid or low-signal
     magnitude: float
-    scalar: Optional[float]  # None if no scalar provided
+    scalar: float | None  # None if no scalar provided
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
 @dataclass
 class EncoderOutput:
     """Complete output from field_to_signatures()."""
-    records: List[SignatureRecord]
+    records: list[SignatureRecord]
     theta_field: np.ndarray         # (ny, nx), nan where solid or low-signal
     low_signal_mask: np.ndarray     # (ny, nx) bool
     magnitude_field: np.ndarray     # (ny, nx) float64
     low_signal_threshold: float
-    summary: Dict[str, Any]
+    summary: dict[str, Any]
 
 
 def field_to_signatures(
@@ -124,7 +124,7 @@ def field_to_signatures(
     # Step 4: Generate records
     # Use deterministic record IDs: sha256(input_hash + ":" + i + ":" + j)[:16]
     input_sha = bundle.input_sha256
-    records: List[SignatureRecord] = []
+    records: list[SignatureRecord] = []
 
     for i in range(ny):
         for j in range(nx):
@@ -257,16 +257,16 @@ _TRANSVERSE_VALIDITY_THRESHOLD = 1e-5
 @dataclass
 class StackEncoderOutput:
     """Complete output from encode_field_stack() across an axial stack of slices."""
-    slice_indices: List[int]
+    slice_indices: list[int]
     slice_axis: str
-    slice_outputs: List[EncoderOutput]
-    summary: Dict[str, Any]
+    slice_outputs: list[EncoderOutput]
+    summary: dict[str, Any]
     stack_sha256: str
 
 
 def encode_field_stack(
-    bundles: List[FieldBundle],
-    slice_indices: Optional[List[int]] = None,
+    bundles: list[FieldBundle],
+    slice_indices: list[int] | None = None,
     slice_axis: str = "z",
     low_signal_threshold_fraction: float = _DEFAULT_LOW_SIGNAL_FRACTION,
 ) -> StackEncoderOutput:
@@ -307,15 +307,15 @@ def encode_field_stack(
     sorted_indices = [idx for idx, _ in ordered_pairs]
     sorted_bundles = [b for _, b in ordered_pairs]
 
-    slice_outputs: List[EncoderOutput] = []
-    per_slice_summaries: List[Dict[str, Any]] = []
-    theta_stds: List[float] = []
-    grad_means: List[float] = []
-    trans_ratios: List[float] = []
-    solid_fracs: List[float] = []
-    active_fracs: List[float] = []
-    low_sig_fracs: List[float] = []
-    zero_transverse_slices: List[int] = []
+    slice_outputs: list[EncoderOutput] = []
+    per_slice_summaries: list[dict[str, Any]] = []
+    theta_stds: list[float] = []
+    grad_means: list[float] = []
+    trans_ratios: list[float] = []
+    solid_fracs: list[float] = []
+    active_fracs: list[float] = []
+    low_sig_fracs: list[float] = []
+    zero_transverse_slices: list[int] = []
 
     for sidx, bundle in zip(sorted_indices, sorted_bundles):
         enc = field_to_signatures(
@@ -384,7 +384,7 @@ def encode_field_stack(
     ).hexdigest()
 
     first_prov = sorted_bundles[0].provenance
-    summary: Dict[str, Any] = {
+    summary: dict[str, Any] = {
         "schema_version": "1.0.0",
         "bridge_schema_id": "bridge_stack_summary",
         "stack_sha256": stack_sha256,

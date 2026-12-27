@@ -3,9 +3,10 @@
 IMPLEMENTED: jsonschema validation for bridge_field_frame and bridge_signature_stream.
 """
 
+from functools import lru_cache
 import json
 from pathlib import Path
-from typing import Union, Any
+from typing import Any
 
 try:
     import jsonschema
@@ -15,7 +16,7 @@ except ImportError:
 
 
 # Schema file locations relative to this module
-_SCHEMA_DIR = Path(__file__).parent.parent.parent.parent / "schemas"
+_SCHEMA_DIR = (Path(__file__).parent.parent.parent.parent / "schemas").resolve()
 
 
 def _load_schema(schema_name: str) -> dict:
@@ -30,6 +31,22 @@ def _load_schema(schema_name: str) -> dict:
         return json.load(f)
 
 
+@lru_cache(maxsize=None)
+def _build_validator(schema_path: Path) -> Any:
+    """Load, meta-validate, and compile a JSON schema validator once per schema path."""
+    schema_name = schema_path.name.removesuffix(".schema.json")
+    schema = _load_schema(schema_name)
+    validator_cls = jsonschema.validators.validator_for(schema)
+    validator_cls.check_schema(schema)
+    return validator_cls(schema)
+
+
+def _get_validator(schema_name: str) -> Any:
+    """Return a cached compiled validator for the named bridge schema."""
+    schema_path = _SCHEMA_DIR / f"{schema_name}.schema.json"
+    return _build_validator(schema_path)
+
+
 def _validate_against_schema(record: dict, schema_name: str) -> None:
     """Validate a record against a named bridge-local schema."""
     if not _JSONSCHEMA_AVAILABLE:
@@ -37,8 +54,8 @@ def _validate_against_schema(record: dict, schema_name: str) -> None:
             "jsonschema is required for schema validation. "
             "Install with: pip install jsonschema"
         )
-    schema = _load_schema(schema_name)
-    jsonschema.validate(instance=record, schema=schema)
+    validator = _get_validator(schema_name)
+    validator.validate(record)
 
 
 def validate_field_frame(record: dict) -> None:
@@ -67,7 +84,7 @@ def validate_signature_record(record: dict) -> None:
     _validate_against_schema(record, "bridge_signature_stream")
 
 
-def validate_manifest(manifest_path: Union[str, Path]) -> dict:
+def validate_manifest(manifest_path: str | Path) -> dict:
     """Load and basic-validate a manifest.json artifact bundle.
 
     Does not validate against a schema (manifest is free-form),
@@ -104,7 +121,7 @@ def validate_manifest(manifest_path: Union[str, Path]) -> dict:
     return manifest
 
 
-def validate_bundle_dir(output_dir: Union[str, Path]) -> dict:
+def validate_bundle_dir(output_dir: str | Path) -> dict:
     """Validate a complete bridge output artifact bundle directory.
 
     Checks:
