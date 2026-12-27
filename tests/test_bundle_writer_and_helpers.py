@@ -446,6 +446,33 @@ class TestDirectJsonlSerialization:
 
 
 class TestConsolidatedHelpers:
+    def test_compute_bridge_run_sha256_is_order_independent_and_canonical(self):
+        hashes_a = {
+            "summary.json": "3" * 64,
+            "field_contract.json": "1" * 64,
+            "signatures.jsonl": "2" * 64,
+        }
+        hashes_b = {
+            "field_contract.json": "1" * 64,
+            "signatures.jsonl": "2" * 64,
+            "summary.json": "3" * 64,
+        }
+        hashes_c = {
+            "signatures.jsonl": "2" * 64,
+            "summary.json": "3" * 64,
+            "field_contract.json": "1" * 64,
+        }
+
+        expected_h = hashlib.sha256()
+        for fname in ("field_contract.json", "signatures.jsonl", "summary.json"):
+            expected_h.update(f"{fname}:{hashes_a[fname]}".encode())
+        expected = expected_h.hexdigest()
+
+        assert provenance.compute_bridge_run_sha256(hashes_a) == expected
+        assert provenance.compute_bridge_run_sha256(hashes_b) == expected
+        assert provenance.compute_bridge_run_sha256(hashes_c) == expected
+        assert provenance.compute_bridge_run_sha256({}) == hashlib.sha256().hexdigest()
+
     def test_adapters_do_not_define_duplicate_sha256_file(self):
         assert not hasattr(coldplate_field_loader, "_sha256_file")
         assert not hasattr(stage4_velocity_adapter, "_sha256_file")
