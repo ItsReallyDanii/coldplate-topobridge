@@ -14,8 +14,16 @@ from pathlib import Path
 import numpy as np
 from _field_test_helpers import write_field_fixture
 
-from topobridge.adapters.coldplate_field_loader import load_field_bundle
-from topobridge.encode.field_to_signature import field_to_signatures
+from topobridge.adapters.coldplate_field_loader import (
+    FieldBundle,
+    FieldProvenance,
+    load_field_bundle,
+)
+from topobridge.encode.field_to_signature import (
+    SignatureRecord,
+    _deterministic_record_id,
+    field_to_signatures,
+)
 
 
 def _write_test_field(tmp_path: Path, seed: int = 42) -> Path:
@@ -165,3 +173,92 @@ class TestDeterminism:
                 assert rec.theta_bridge is None, (
                     f"Solid pixel at ({rec.i},{rec.j}) has non-null theta_bridge"
                 )
+
+    def test_record_parity_ascii_and_non_ascii_sha_and_masks(self):
+        """Prefix-cloned hashing and row-wise indexing match reference behavior."""
+        ny, nx = 6, 7
+        rng = np.random.default_rng(7)
+        u = rng.standard_normal((ny, nx)).astype(np.float64)
+        v = rng.standard_normal((ny, nx)).astype(np.float64)
+        solid_mask = np.zeros((ny, nx), dtype=np.uint8)
+        solid_mask[0, :] = 1
+        # Inject low-signal fluid pixels
+        u[2, 1:4] = 1e-9
+        v[2, 1:4] = 1e-9
+
+        prov = FieldProvenance(
+            schema_version="1.0.0",
+            source_repo="test_parity",
+            source_stage="test",
+            source_artifact="parity.npz",
+            preprocessing=[],
+            grid_nx=nx,
+            grid_ny=ny,
+            source_commit="deadbeef",
+        )
+
+        cases = [
+            ("0123456789abcdef" * 4, None),
+            (
+                "café-λ-テスト-" + "f" * 50,
+                np.arange(ny * nx, dtype=np.int32).reshape(ny, nx),
+            ),
+            ("a" * 64, rng.uniform(0.5, 5.0, size=(ny, nx)).astype(np.float32)),
+        ]
+
+        for input_sha, scalar in cases:
+            bundle = FieldBundle(
+                u=u,
+                v=v,
+                solid_mask=solid_mask,
+                scalar=scalar,
+                provenance=prov,
+                input_path="parity.npz",
+                input_sha256=input_sha,
+            )
+            output = field_to_signatures(bundle, include_records=True)
+            assert len(output.records) == ny * nx
+
+            solid_bool = solid_mask.astype(bool)
+            for idx, rec in enumerate(output.records):
+                i, j = divmod(idx, nx)
+                assert rec.i == i
+                assert rec.j == j
+                assert rec.record_id == _deterministic_record_id(input_sha, i, j)
+                assert type(rec.is_solid) is bool
+                assert type(rec.is_low_signal) is bool
+                assert type(rec.magnitude) is float
+                assert rec.is_solid is bool(solid_bool[i, j])
+                assert rec.is_low_signal is bool(output.low_signal_mask[i, j])
+                assert rec.magnitude == float(output.magnitude_field[i, j])
+
+                if rec.is_solid or rec.is_low_signal:
+                    assert rec.theta_bridge is None
+                else:
+                    assert type(rec.theta_bridge) is float
+                    assert rec.theta_bridge == float(output.theta_field[i, j])
+
+                if scalar is None:
+                    assert rec.scalar is None
+                else:
+                    assert type(rec.scalar) is float
+                    assert rec.scalar == float(scalar[i, j])
+
+                assert rec.to_json_line() == json.dumps(rec.to_dict(), sort_keys=True)
+
+    def test_signature_record_uses_slots(self):
+        """SignatureRecord uses __slots__ to reduce per-pixel memory footprint."""
+        assert hasattr(SignatureRecord, "__slots__")
+        rec = SignatureRecord(
+            schema_version="1.0.0",
+            bridge_schema_id="bridge_signature_stream",
+            record_id="0" * 16,
+            i=0,
+            j=0,
+            is_solid=False,
+            is_low_signal=False,
+            theta_bridge=0.5,
+            magnitude=1.0,
+            scalar=None,
+        )
+        assert not hasattr(rec, "__dict__")
