@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -52,8 +53,8 @@ def test_local_ruleset_fails_when_check_name_diverges(tmp_path):
     assert "wrong-check-name" in result.stderr
 
 
-def test_live_drift_check_passes_for_active_strict_ruleset(tmp_path):
-    live_rules = [
+def _active_strict_live_rules() -> list[dict[str, object]]:
+    return [
         {"type": "deletion"},
         {"type": "non_fast_forward"},
         {"type": "pull_request", "parameters": {"required_approving_review_count": 0}},
@@ -65,16 +66,25 @@ def test_live_drift_check_passes_for_active_strict_ruleset(tmp_path):
             },
         },
     ]
+
+
+def _run_drift_check(
+    tmp_path: Path,
+    live_rules: list[dict[str, object]],
+    live_repo: dict[str, object],
+    extra_args: Sequence[str] = (),
+) -> subprocess.CompletedProcess[str]:
     live_rules_path = tmp_path / "live_rules.json"
     live_rules_path.write_text(json.dumps(live_rules), encoding="utf-8")
     live_repo_path = tmp_path / "live_repo.json"
-    live_repo_path.write_text(json.dumps({"allow_auto_merge": True}), encoding="utf-8")
+    live_repo_path.write_text(json.dumps(live_repo), encoding="utf-8")
 
-    result = subprocess.run(
+    return subprocess.run(
         [
             "bash",
             str(SCRIPT),
             "--check",
+            *extra_args,
             "--live-rules-file",
             str(live_rules_path),
             "--live-repo-file",
@@ -85,30 +95,19 @@ def test_live_drift_check_passes_for_active_strict_ruleset(tmp_path):
         text=True,
         check=False,
     )
+
+
+def test_live_drift_check_passes_for_active_strict_ruleset(tmp_path):
+    result = _run_drift_check(
+        tmp_path,
+        _active_strict_live_rules(),
+        {"allow_auto_merge": True},
+    )
     assert result.returncode == 0, result.stderr
 
 
 def test_live_drift_check_fails_when_non_strict_or_empty(tmp_path):
-    empty_rules_path = tmp_path / "empty_rules.json"
-    empty_rules_path.write_text("[]", encoding="utf-8")
-    live_repo_path = tmp_path / "live_repo.json"
-    live_repo_path.write_text(json.dumps({"allow_auto_merge": True}), encoding="utf-8")
-
-    result = subprocess.run(
-        [
-            "bash",
-            str(SCRIPT),
-            "--check",
-            "--live-rules-file",
-            str(empty_rules_path),
-            "--live-repo-file",
-            str(live_repo_path),
-        ],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = _run_drift_check(tmp_path, [], {"allow_auto_merge": True})
     assert result.returncode != 0
 
     non_strict_rules = [
@@ -123,63 +122,20 @@ def test_live_drift_check_fails_when_non_strict_or_empty(tmp_path):
             },
         },
     ]
-    non_strict_path = tmp_path / "non_strict_rules.json"
-    non_strict_path.write_text(json.dumps(non_strict_rules), encoding="utf-8")
-
-    result_non_strict = subprocess.run(
-        [
-            "bash",
-            str(SCRIPT),
-            "--check",
-            "--live-rules-file",
-            str(non_strict_path),
-            "--live-repo-file",
-            str(live_repo_path),
-        ],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+    result_non_strict = _run_drift_check(
+        tmp_path,
+        non_strict_rules,
+        {"allow_auto_merge": True},
     )
     assert result_non_strict.returncode != 0
     assert "strict_required_status_checks_policy" in result_non_strict.stderr
 
 
 def test_live_drift_check_omitted_auto_merge_fails_without_flag(tmp_path):
-    live_rules = [
-        {"type": "deletion"},
-        {"type": "non_fast_forward"},
-        {"type": "pull_request", "parameters": {"required_approving_review_count": 0}},
-        {
-            "type": "required_status_checks",
-            "parameters": {
-                "strict_required_status_checks_policy": True,
-                "required_status_checks": [{"context": "Test and Validate Catalog"}],
-            },
-        },
-    ]
-    live_rules_path = tmp_path / "live_rules.json"
-    live_rules_path.write_text(json.dumps(live_rules), encoding="utf-8")
-    live_repo_path = tmp_path / "live_repo.json"
-    live_repo_path.write_text(
-        json.dumps({"full_name": "ItsReallyDanii/coldplate-topobridge"}),
-        encoding="utf-8",
-    )
-
-    result = subprocess.run(
-        [
-            "bash",
-            str(SCRIPT),
-            "--check",
-            "--live-rules-file",
-            str(live_rules_path),
-            "--live-repo-file",
-            str(live_repo_path),
-        ],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+    result = _run_drift_check(
+        tmp_path,
+        _active_strict_live_rules(),
+        {"full_name": "ItsReallyDanii/coldplate-topobridge"},
     )
     assert result.returncode != 0
     assert "DRIFT:" in result.stderr
@@ -188,41 +144,11 @@ def test_live_drift_check_omitted_auto_merge_fails_without_flag(tmp_path):
 
 
 def test_live_drift_check_omitted_auto_merge_warns_and_passes_with_flag(tmp_path):
-    live_rules = [
-        {"type": "deletion"},
-        {"type": "non_fast_forward"},
-        {"type": "pull_request", "parameters": {"required_approving_review_count": 0}},
-        {
-            "type": "required_status_checks",
-            "parameters": {
-                "strict_required_status_checks_policy": True,
-                "required_status_checks": [{"context": "Test and Validate Catalog"}],
-            },
-        },
-    ]
-    live_rules_path = tmp_path / "live_rules.json"
-    live_rules_path.write_text(json.dumps(live_rules), encoding="utf-8")
-    live_repo_path = tmp_path / "live_repo.json"
-    live_repo_path.write_text(
-        json.dumps({"full_name": "ItsReallyDanii/coldplate-topobridge"}),
-        encoding="utf-8",
-    )
-
-    result = subprocess.run(
-        [
-            "bash",
-            str(SCRIPT),
-            "--check",
-            "--allow-unverified-auto-merge",
-            "--live-rules-file",
-            str(live_rules_path),
-            "--live-repo-file",
-            str(live_repo_path),
-        ],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+    result = _run_drift_check(
+        tmp_path,
+        _active_strict_live_rules(),
+        {"full_name": "ItsReallyDanii/coldplate-topobridge"},
+        extra_args=("--allow-unverified-auto-merge",),
     )
     assert result.returncode == 0, result.stderr
     assert "WARNING:" in result.stderr
@@ -233,40 +159,12 @@ def test_live_drift_check_omitted_auto_merge_warns_and_passes_with_flag(tmp_path
 def test_live_drift_check_explicit_false_or_non_bool_auto_merge_fails_with_flag(
     tmp_path,
 ):
-    live_rules = [
-        {"type": "deletion"},
-        {"type": "non_fast_forward"},
-        {"type": "pull_request", "parameters": {"required_approving_review_count": 0}},
-        {
-            "type": "required_status_checks",
-            "parameters": {
-                "strict_required_status_checks_policy": True,
-                "required_status_checks": [{"context": "Test and Validate Catalog"}],
-            },
-        },
-    ]
-    live_rules_path = tmp_path / "live_rules.json"
-    live_rules_path.write_text(json.dumps(live_rules), encoding="utf-8")
-
     for payload in ({"allow_auto_merge": False}, {"allow_auto_merge": None}):
-        live_repo_path = tmp_path / "live_repo.json"
-        live_repo_path.write_text(json.dumps(payload), encoding="utf-8")
-
-        result = subprocess.run(
-            [
-                "bash",
-                str(SCRIPT),
-                "--check",
-                "--allow-unverified-auto-merge",
-                "--live-rules-file",
-                str(live_rules_path),
-                "--live-repo-file",
-                str(live_repo_path),
-            ],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
+        result = _run_drift_check(
+            tmp_path,
+            _active_strict_live_rules(),
+            payload,
+            extra_args=("--allow-unverified-auto-merge",),
         )
         assert result.returncode != 0
         assert "DRIFT:" in result.stderr
