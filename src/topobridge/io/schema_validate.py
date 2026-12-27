@@ -4,7 +4,9 @@ IMPLEMENTED: jsonschema validation for bridge_field_frame and bridge_signature_s
 """
 
 import json
+from functools import cache
 from pathlib import Path
+from typing import Any
 
 try:
     import jsonschema
@@ -31,7 +33,7 @@ except ImportError:
 
 
 # Schema file locations relative to this module
-_SCHEMA_DIR = Path(__file__).parent.parent.parent.parent / "schemas"
+_SCHEMA_DIR = (Path(__file__).parent.parent.parent.parent / "schemas").resolve()
 
 
 def _load_schema(schema_name: str) -> dict:
@@ -43,6 +45,22 @@ def _load_schema(schema_name: str) -> dict:
         )
     with open(schema_path, encoding="utf-8") as f:
         return json.load(f)
+
+
+@cache
+def _build_validator(schema_path: Path) -> Any:
+    """Load, meta-validate, and compile a JSON schema validator once per schema path."""
+    schema_name = schema_path.name.removesuffix(".schema.json")
+    schema = _load_schema(schema_name)
+    validator_cls = jsonschema.validators.validator_for(schema)
+    validator_cls.check_schema(schema)
+    return validator_cls(schema)
+
+
+def _get_validator(schema_name: str) -> Any:
+    """Return a cached compiled validator for the named bridge schema."""
+    schema_path = _SCHEMA_DIR / f"{schema_name}.schema.json"
+    return _build_validator(schema_path)
 
 
 def validate_field_frame(record: dict) -> None:
@@ -61,8 +79,8 @@ def validate_field_frame(record: dict) -> None:
             "jsonschema is required for schema validation. "
             "Install with: pip install jsonschema"
         )
-    schema = _load_schema("bridge_field_frame")
-    jsonschema.validate(instance=record, schema=schema)
+    validator = _get_validator("bridge_field_frame")
+    validator.validate(record)
 
 
 def validate_signature_record(record: dict) -> None:
@@ -79,8 +97,8 @@ def validate_signature_record(record: dict) -> None:
             "jsonschema is required for schema validation. "
             "Install with: pip install jsonschema"
         )
-    schema = _load_schema("bridge_signature_stream")
-    jsonschema.validate(instance=record, schema=schema)
+    validator = _get_validator("bridge_signature_stream")
+    validator.validate(record)
 
 
 def validate_manifest(manifest_path: str | Path) -> dict:
