@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -38,19 +39,43 @@ _DEFAULT_TPMS_FAMILY_TOKENS = ("diamond", "gyroid", "primitive", "tpms")
 def _average_ranks(values: np.ndarray) -> np.ndarray:
     """Compute 1-based average ranks with exact tie handling."""
     n = len(values)
+    if n == 0:
+        return np.empty(0, dtype=np.float64)
+    if n == 1:
+        return np.array([1.0], dtype=np.float64)
+
     order = np.argsort(values, kind="mergesort")
     sorted_vals = values[order]
     ranks = np.empty(n, dtype=np.float64)
 
-    i = 0
-    while i < n:
-        j = i
-        while j + 1 < n and sorted_vals[j + 1] == sorted_vals[i]:
-            j += 1
-        avg_rank = 0.5 * (i + j) + 1.0
-        ranks[order[i : j + 1]] = avg_rank
-        i = j + 1
+    diffs = sorted_vals[1:] != sorted_vals[:-1]
+    if np.all(diffs):
+        ranks[order] = np.arange(1.0, n + 1.0, dtype=np.float64)
+        return ranks
+
+    change_idx = np.flatnonzero(diffs) + 1
+    starts = np.empty(len(change_idx) + 1, dtype=np.intp)
+    starts[0] = 0
+    starts[1:] = change_idx
+
+    ends = np.empty_like(starts)
+    ends[:-1] = change_idx
+    ends[-1] = n
+
+    counts = ends - starts
+    avg_ranks = 0.5 * (starts + (ends - 1)) + 1.0
+    ranks[order] = np.repeat(avg_ranks, counts)
     return ranks
+
+
+def _spearman_rho_from_ranks(rx: np.ndarray, ry: np.ndarray) -> float:
+    """Compute Spearman rank correlation from precomputed rank arrays."""
+    rx_c = rx - rx.mean()
+    ry_c = ry - ry.mean()
+    denom = float(np.sqrt(np.sum(rx_c**2) * np.sum(ry_c**2)))
+    if denom == 0.0:
+        return 0.0
+    return float(np.sum(rx_c * ry_c) / denom)
 
 
 def spearman_rho(x: Sequence[float], y: Sequence[float]) -> float:
@@ -62,14 +87,7 @@ def spearman_rho(x: Sequence[float], y: Sequence[float]) -> float:
     if len(x_arr) < 2:
         return 0.0
 
-    rx = _average_ranks(x_arr)
-    ry = _average_ranks(y_arr)
-    rx_c = rx - rx.mean()
-    ry_c = ry - ry.mean()
-    denom = float(np.sqrt(np.sum(rx_c**2) * np.sum(ry_c**2)))
-    if denom == 0.0:
-        return 0.0
-    return float(np.sum(rx_c * ry_c) / denom)
+    return _spearman_rho_from_ranks(_average_ranks(x_arr), _average_ranks(y_arr))
 
 
 def fit_predict_ridge(
@@ -151,28 +169,122 @@ def has_all_features(
     return True
 
 
-def evaluate_lofo_model(
+@dataclass(frozen=True)
+class _PreparedLOFODataset:
+    """Precomputed arrays extracted in a single pass over candidate dictionaries."""
+
+    families: list[str]
+    unique_families: list[str]
+    family_indices: dict[str, np.ndarray]
+    cand_ids: list[str]
+    y: np.ndarray
+    y_list: list[float]
+    y_ranks: np.ndarray
+    X_required: np.ndarray
+    X_optional: np.ndarray | None
+
+
+def _deterministic_argmin(
+    values: np.ndarray,
+    cand_ids: Sequence[str],
+    indices: np.ndarray | None = None,
+) -> int:
+    """Return local index of minimum value, tie-breaking by smallest candidate_id."""
+    min_val = np.min(values)
+    tied = np.flatnonzero(values == min_val)
+    if len(tied) == 1:
+        return int(tied[0])
+    if len(tied) == 0:
+        if indices is None:
+            return min(
+                range(len(values)),
+                key=lambda k: (float(values[k]), cand_ids[k]),
+            )
+        return min(
+            range(len(values)),
+            key=lambda k: (float(values[k]), cand_ids[int(indices[k])]),
+        )
+    if indices is None:
+        return int(min(tied, key=lambda k: cand_ids[int(k)]))
+    return int(min(tied, key=lambda k: cand_ids[int(indices[int(k)])]))
+
+
+def _prepare_lofo_dataset(
     candidates: Sequence[dict[str, Any]],
-    feature_names: Sequence[str],
+    required_feature_names: Sequence[str],
     *,
+    optional_feature_names: Sequence[str] | None = None,
     target_key: str = "hotspot_temp_k",
     family_key: str = "family",
     id_key: str = "candidate_id",
     alpha: float = 1.0,
-) -> dict[str, Any]:
-    """Evaluate a feature set under strict Leave-One-Family-Out Ridge regression.
-
-    Lower `target_key` (hotspot temperature in K) is better.
-    """
+) -> _PreparedLOFODataset:
+    """Validate and extract candidate arrays in a single pass."""
     if alpha < 0.0:
         raise ValueError(f"Regularization alpha must be >= 0.0, got {alpha}")
     if not candidates:
         raise ValueError("candidates must be non-empty.")
 
-    families = [str(c[family_key]) for c in candidates]
+    req_names = tuple(required_feature_names)
+    opt_names = tuple(optional_feature_names) if optional_feature_names else ()
+    has_opt = len(opt_names) > 0
+
+    families: list[str] = []
     family_to_indices: dict[str, list[int]] = {}
-    for idx, fam in enumerate(families):
-        family_to_indices.setdefault(fam, []).append(idx)
+    cand_ids: list[str] = []
+    y_list: list[float] = []
+    req_rows: list[list[float]] = []
+    opt_rows: list[list[float]] = []
+
+    for idx, cand in enumerate(candidates):
+        fam = str(cand[family_key])
+        families.append(fam)
+        if fam in family_to_indices:
+            family_to_indices[fam].append(idx)
+        else:
+            family_to_indices[fam] = [idx]
+
+        req_row: list[float] = []
+        for feat in req_names:
+            raw = cand.get(feat)
+            if raw is None:
+                raise ValueError(
+                    f"Candidate index {idx} ({cand.get('candidate_id', 'unknown')}) "
+                    f"missing required feature '{feat}'."
+                )
+            val = float(raw)
+            if not math.isfinite(val):
+                raise ValueError(
+                    f"Candidate index {idx} ({cand.get('candidate_id', 'unknown')}) "
+                    f"has non-finite value for '{feat}': {val}"
+                )
+            req_row.append(val)
+        req_rows.append(req_row)
+
+        if has_opt:
+            opt_row: list[float] = []
+            for feat in opt_names:
+                raw = cand.get(feat)
+                if raw is None:
+                    has_opt = False
+                    opt_rows.clear()
+                    break
+                try:
+                    val = float(raw)
+                except (TypeError, ValueError):
+                    has_opt = False
+                    opt_rows.clear()
+                    break
+                if not math.isfinite(val):
+                    has_opt = False
+                    opt_rows.clear()
+                    break
+                opt_row.append(val)
+            if has_opt:
+                opt_rows.append(opt_row)
+
+        y_list.append(float(cand[target_key]))
+        cand_ids.append(str(cand.get(id_key, f"cand_{idx}")))
 
     unique_families = sorted(family_to_indices)
     if len(unique_families) < 2:
@@ -181,9 +293,41 @@ def evaluate_lofo_model(
             f"got {len(unique_families)}: {unique_families}"
         )
 
-    X = _extract_feature_matrix(candidates, feature_names)
-    y = np.asarray([float(c[target_key]) for c in candidates], dtype=np.float64)
-    cand_ids = [str(c.get(id_key, f"cand_{i}")) for i, c in enumerate(candidates)]
+    family_indices = {
+        fam: np.asarray(family_to_indices[fam], dtype=np.intp)
+        for fam in unique_families
+    }
+    y = np.asarray(y_list, dtype=np.float64)
+    X_required = np.asarray(req_rows, dtype=np.float64)
+    X_optional = np.asarray(opt_rows, dtype=np.float64) if has_opt else None
+    y_ranks = _average_ranks(y)
+
+    return _PreparedLOFODataset(
+        families=families,
+        unique_families=unique_families,
+        family_indices=family_indices,
+        cand_ids=cand_ids,
+        y=y,
+        y_list=y_list,
+        y_ranks=y_ranks,
+        X_required=X_required,
+        X_optional=X_optional,
+    )
+
+
+def _evaluate_lofo_precomputed(
+    prepared: _PreparedLOFODataset,
+    X: np.ndarray,
+    feature_names: Sequence[str],
+    *,
+    alpha: float = 1.0,
+) -> dict[str, Any]:
+    """Evaluate a precomputed feature matrix under strict LOFO Ridge regression."""
+    families = prepared.families
+    unique_families = prepared.unique_families
+    family_indices = prepared.family_indices
+    cand_ids = prepared.cand_ids
+    y = prepared.y
 
     n_total, n_features = X.shape
     alpha_f = float(alpha)
@@ -207,7 +351,7 @@ def evaluate_lofo_model(
     per_family_regret: dict[str, dict[str, Any]] = {}
 
     for held_out in unique_families:
-        test_indices = np.asarray(family_to_indices[held_out], dtype=np.intp)
+        test_indices = family_indices[held_out]
         n_te = len(test_indices)
         n_train = n_total - n_te
 
@@ -248,10 +392,7 @@ def evaluate_lofo_model(
         y_pred[test_indices] = preds
 
         # Deterministic argmin: tie-break by candidate_id
-        best_pred_local = min(
-            range(n_te),
-            key=lambda k: (float(preds[k]), cand_ids[int(test_indices[k])]),
-        )
+        best_pred_local = _deterministic_argmin(preds, cand_ids, test_indices)
         selected_idx = int(test_indices[best_pred_local])
         best_actual_temp = float(np.min(y[test_indices]))
         selected_actual_temp = float(y[selected_idx])
@@ -268,15 +409,12 @@ def evaluate_lofo_model(
 
     abs_errors = np.abs(y - y_pred)
     lofo_mae = float(np.mean(abs_errors))
-    lofo_rho = spearman_rho(y, y_pred)
+    lofo_rho = _spearman_rho_from_ranks(prepared.y_ranks, _average_ranks(y_pred))
     mean_family_regret_k = float(
         np.mean([v["regret_k"] for v in per_family_regret.values()])
     )
 
-    global_selected_idx = min(
-        range(len(candidates)),
-        key=lambda i: (float(y_pred[i]), cand_ids[i]),
-    )
+    global_selected_idx = _deterministic_argmin(y_pred, cand_ids)
     global_best_actual_temp = float(np.min(y))
     global_top1_regret_k = max(
         0.0, float(y[global_selected_idx]) - global_best_actual_temp
@@ -284,19 +422,26 @@ def evaluate_lofo_model(
 
     predictions = [
         {
-            "candidate_id": cand_ids[i],
-            "family": families[i],
-            "actual_temp_k": float(y[i]),
-            "predicted_temp_k": float(y_pred[i]),
-            "abs_error_k": float(abs_errors[i]),
+            "candidate_id": cid,
+            "family": fam,
+            "actual_temp_k": actual,
+            "predicted_temp_k": pred,
+            "abs_error_k": err,
         }
-        for i in range(len(candidates))
+        for cid, fam, actual, pred, err in zip(
+            cand_ids,
+            families,
+            prepared.y_list,
+            y_pred.tolist(),
+            abs_errors.tolist(),
+            strict=True,
+        )
     ]
 
     return {
         "features": list(feature_names),
         "regularization_alpha": float(alpha),
-        "n_candidates": len(candidates),
+        "n_candidates": n_total,
         "n_families": len(unique_families),
         "lofo_mae_k": lofo_mae,
         "lofo_spearman_rho": lofo_rho,
@@ -308,6 +453,35 @@ def evaluate_lofo_model(
         "per_family_regret": per_family_regret,
         "predictions": predictions,
     }
+
+
+def evaluate_lofo_model(
+    candidates: Sequence[dict[str, Any]],
+    feature_names: Sequence[str],
+    *,
+    target_key: str = "hotspot_temp_k",
+    family_key: str = "family",
+    id_key: str = "candidate_id",
+    alpha: float = 1.0,
+) -> dict[str, Any]:
+    """Evaluate a feature set under strict Leave-One-Family-Out Ridge regression.
+
+    Lower `target_key` (hotspot temperature in K) is better.
+    """
+    prepared = _prepare_lofo_dataset(
+        candidates,
+        feature_names,
+        target_key=target_key,
+        family_key=family_key,
+        id_key=id_key,
+        alpha=alpha,
+    )
+    return _evaluate_lofo_precomputed(
+        prepared,
+        prepared.X_required,
+        feature_names,
+        alpha=alpha,
+    )
 
 
 def compute_tpms_slice_snr(
@@ -603,41 +777,44 @@ def run_lofo_benchmark(
     features (`wetted_area_cm2`, `porosity`, `log10_r_h`), reproducing the
     baseline LOFO report with secondary TopoBridge disabled.
     """
-    wetted_area_report = evaluate_lofo_model(
-        candidates,
-        WETTED_AREA_ONLY_FEATURES,
-        target_key=target_key,
-        family_key=family_key,
-        id_key=id_key,
-        alpha=alpha,
-    )
-    baseline_3f_report = evaluate_lofo_model(
+    prepared = _prepare_lofo_dataset(
         candidates,
         PRIMARY_FEATURES,
+        optional_feature_names=TOPOBRIDGE_STACK_FEATURES,
         target_key=target_key,
         family_key=family_key,
         id_key=id_key,
         alpha=alpha,
     )
 
+    wetted_area_report = _evaluate_lofo_precomputed(
+        prepared,
+        prepared.X_required[:, :1],
+        WETTED_AREA_ONLY_FEATURES,
+        alpha=alpha,
+    )
+    baseline_3f_report = _evaluate_lofo_precomputed(
+        prepared,
+        prepared.X_required,
+        PRIMARY_FEATURES,
+        alpha=alpha,
+    )
+
     combined_report: dict[str, Any] | None = None
     standalone_diagnostic: dict[str, Any] | None = None
-    if has_all_features(candidates, TOPOBRIDGE_STACK_FEATURES):
-        combined_report = evaluate_lofo_model(
-            candidates,
+    if prepared.X_optional is not None:
+        X_combined = np.hstack((prepared.X_required, prepared.X_optional))
+        combined_report = _evaluate_lofo_precomputed(
+            prepared,
+            X_combined,
             COMBINED_FEATURES,
-            target_key=target_key,
-            family_key=family_key,
-            id_key=id_key,
             alpha=alpha,
         )
         if include_standalone_diagnostic:
-            standalone_diagnostic = evaluate_lofo_model(
-                candidates,
+            standalone_diagnostic = _evaluate_lofo_precomputed(
+                prepared,
+                prepared.X_optional,
                 TOPOBRIDGE_STACK_FEATURES,
-                target_key=target_key,
-                family_key=family_key,
-                id_key=id_key,
                 alpha=alpha,
             )
             standalone_diagnostic["blocked_for_selection"] = True
@@ -660,9 +837,9 @@ def run_lofo_benchmark(
         tpms_slice_snr=resolved_snr,
     )
 
-    raw_wetted_area_rho = spearman_rho(
-        [float(c["wetted_area_cm2"]) for c in candidates],
-        [float(c[target_key]) for c in candidates],
+    raw_wetted_area_rho = _spearman_rho_from_ranks(
+        _average_ranks(prepared.X_required[:, 0]),
+        prepared.y_ranks,
     )
 
     return {

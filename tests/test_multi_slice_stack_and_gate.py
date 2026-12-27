@@ -33,6 +33,7 @@ from topobridge.ranking import (
     COMBINED_FEATURES,
     PRIMARY_FEATURES,
     TOPOBRIDGE_STACK_FEATURES,
+    WETTED_AREA_ONLY_FEATURES,
     SingleSliceRankingBlockedError,
     StandaloneTopoBridgeBlockedError,
     evaluate_lofo_model,
@@ -43,6 +44,7 @@ from topobridge.ranking import (
     spearman_rho,
     verify_gate_artifact,
 )
+from topobridge.ranking.lofo_benchmark import _average_ranks
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -1145,6 +1147,190 @@ class TestLOFOBenchmarkAndPromotionGate:
         candidates = _make_synthetic_lofo_dataset(tb_helpful=True, high_tpms_snr=True)
         with pytest.raises(ValueError, match=r"Regularization alpha must be >= 0\.0"):
             evaluate_lofo_model(candidates, PRIMARY_FEATURES, alpha=-0.25)
+
+    def test_average_ranks_vectorized_matches_reference_loop(self):
+        def _ref_average_ranks(values: np.ndarray) -> np.ndarray:
+            n = len(values)
+            order = np.argsort(values, kind="mergesort")
+            sorted_vals = values[order]
+            ranks = np.empty(n, dtype=np.float64)
+            i = 0
+            while i < n:
+                j = i
+                while j + 1 < n and sorted_vals[j + 1] == sorted_vals[i]:
+                    j += 1
+                ranks[order[i : j + 1]] = 0.5 * (i + j) + 1.0
+                i = j + 1
+            return ranks
+
+        rng = np.random.default_rng(12345)
+        cases = [
+            np.array([], dtype=np.float64),
+            np.array([42.5], dtype=np.float64),
+            np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float64),
+            np.array([3.0, -1.0, 5.0, 0.0, 2.0], dtype=np.float64),
+            np.array([2.0, 1.0, 2.0, 4.0, 1.0, 1.0, 3.0], dtype=np.float64),
+            np.array([7.0, 7.0, 7.0, 7.0], dtype=np.float64),
+            rng.integers(-5, 6, size=200).astype(np.float64),
+        ]
+        for arr in cases:
+            actual = _average_ranks(arr)
+            expected = _ref_average_ranks(arr)
+            assert np.array_equal(actual, expected)
+            assert actual.dtype == np.float64
+
+    def test_lofo_tied_predictions_deterministic_argmin_fold_and_global(self):
+        # All candidates share identical features so predictions tie within each fold
+        # and across folds with identical training-set means.
+        candidates = [
+            {
+                "candidate_id": "famA_z",
+                "family": "famA",
+                "wetted_area_cm2": 10.0,
+                "porosity": 0.5,
+                "log10_r_h": -0.3,
+                "hotspot_temp_k": 320.0,
+            },
+            {
+                "candidate_id": "famA_a",
+                "family": "famA",
+                "wetted_area_cm2": 10.0,
+                "porosity": 0.5,
+                "log10_r_h": -0.3,
+                "hotspot_temp_k": 325.0,
+            },
+            {
+                "candidate_id": "famA_m",
+                "family": "famA",
+                "wetted_area_cm2": 10.0,
+                "porosity": 0.5,
+                "log10_r_h": -0.3,
+                "hotspot_temp_k": 315.0,
+            },
+            {
+                "candidate_id": "famB_z",
+                "family": "famB",
+                "wetted_area_cm2": 10.0,
+                "porosity": 0.5,
+                "log10_r_h": -0.3,
+                "hotspot_temp_k": 320.0,
+            },
+            {
+                "candidate_id": "famB_b",
+                "family": "famB",
+                "wetted_area_cm2": 10.0,
+                "porosity": 0.5,
+                "log10_r_h": -0.3,
+                "hotspot_temp_k": 315.0,
+            },
+            {
+                "candidate_id": "famB_0",
+                "family": "famB",
+                "wetted_area_cm2": 10.0,
+                "porosity": 0.5,
+                "log10_r_h": -0.3,
+                "hotspot_temp_k": 325.0,
+            },
+        ]
+        report = evaluate_lofo_model(candidates, PRIMARY_FEATURES, alpha=1.0)
+        assert report["per_family_regret"]["famA"]["selected_candidate_id"] == "famA_a"
+        assert report["per_family_regret"]["famB"]["selected_candidate_id"] == "famB_0"
+        # Both folds have identical training mean 320.0, so all 6 predictions tie
+        # at 320.0; global tie-break picks lexicographically smallest candidate_id.
+        assert report["global_top1_selected_id"] == "famA_a"
+
+    @pytest.mark.parametrize(
+        ("mutator", "expected_msg"),
+        [
+            (lambda c: c.pop("porosity"), r"missing required feature 'porosity'"),
+            (
+                lambda c: c.__setitem__("log10_r_h", None),
+                r"missing required feature 'log10_r_h'",
+            ),
+            (
+                lambda c: c.__setitem__("wetted_area_cm2", float("nan")),
+                r"has non-finite value for 'wetted_area_cm2'",
+            ),
+            (
+                lambda c: c.__setitem__("porosity", float("inf")),
+                r"has non-finite value for 'porosity'",
+            ),
+        ],
+    )
+    def test_lofo_rejects_missing_and_non_finite_primary_features(
+        self, mutator, expected_msg
+    ):
+        candidates = _make_synthetic_lofo_dataset(tb_helpful=True, high_tpms_snr=True)
+        mutator(candidates[0])
+        with pytest.raises(ValueError, match=expected_msg):
+            evaluate_lofo_model(candidates, PRIMARY_FEATURES)
+        with pytest.raises(ValueError, match=expected_msg):
+            run_lofo_benchmark(candidates)
+
+    @pytest.mark.parametrize(
+        "mutator",
+        [
+            lambda c: c.pop("tb_stack_grad_mean"),
+            lambda c: c.__setitem__("tb_stack_theta_std_mean", None),
+            lambda c: c.__setitem__("tb_stack_trans_ratio_mean", float("nan")),
+            lambda c: c.__setitem__("tb_stack_grad_mean", float("-inf")),
+            lambda c: c.__setitem__("tb_stack_theta_std_mean", "not-a-float"),
+        ],
+    )
+    def test_run_lofo_benchmark_handles_partial_and_non_finite_topobridge_features(
+        self, mutator
+    ):
+        candidates = _make_synthetic_lofo_dataset(tb_helpful=True, high_tpms_snr=True)
+        mutator(candidates[-1])
+        report = run_lofo_benchmark(candidates, include_standalone_diagnostic=True)
+        assert report["models"]["wetted_area_only"] is not None
+        assert report["models"]["baseline_3f"] is not None
+        assert report["models"]["baseline_3f_plus_tb_stack"] is None
+        assert report["models"]["standalone_topobridge_diagnostic"] is None
+        assert (
+            report["gate_verdict"]["checks"]["multi_slice_features_available"] is False
+        )
+
+    def test_run_lofo_benchmark_full_parity_with_naive_ridge_and_spearman(self):
+        candidates = _make_synthetic_lofo_dataset(tb_helpful=True, high_tpms_snr=True)
+        report = run_lofo_benchmark(
+            candidates,
+            solver_fidelity="navier_stokes_cht",
+            alpha=1.5,
+            include_standalone_diagnostic=True,
+        )
+        y = np.asarray(
+            [float(c["hotspot_temp_k"]) for c in candidates], dtype=np.float64
+        )
+        expected_raw_rho = spearman_rho(
+            [float(c["wetted_area_cm2"]) for c in candidates],
+            y,
+        )
+        assert report["raw_wetted_area_spearman_rho"] == pytest.approx(
+            expected_raw_rho, abs=1e-12
+        )
+
+        model_features = {
+            "wetted_area_only": WETTED_AREA_ONLY_FEATURES,
+            "baseline_3f": PRIMARY_FEATURES,
+            "baseline_3f_plus_tb_stack": COMBINED_FEATURES,
+            "standalone_topobridge_diagnostic": TOPOBRIDGE_STACK_FEATURES,
+        }
+        for model_key, features in model_features.items():
+            model_report = report["models"][model_key]
+            assert model_report is not None
+            actual_preds = np.asarray(
+                [row["predicted_temp_k"] for row in model_report["predictions"]],
+                dtype=np.float64,
+            )
+            ref_preds = self._naive_lofo_predictions(candidates, features, alpha=1.5)
+            np.testing.assert_allclose(actual_preds, ref_preds, atol=1e-12, rtol=1e-12)
+            assert model_report["lofo_mae_k"] == pytest.approx(
+                float(np.mean(np.abs(y - ref_preds))), abs=1e-12
+            )
+            assert model_report["lofo_spearman_rho"] == pytest.approx(
+                spearman_rho(y, ref_preds), abs=1e-12
+            )
 
     @staticmethod
     def _valid_gate_verdict() -> dict[str, Any]:
