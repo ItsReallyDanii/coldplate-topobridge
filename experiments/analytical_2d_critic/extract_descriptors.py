@@ -44,7 +44,7 @@ def extract_case(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     sidecar_path = artifact_path.with_suffix(".meta.json")
-    with open(sidecar_path, "r", encoding="utf-8") as handle:
+    with open(sidecar_path, encoding="utf-8") as handle:
         raw_meta = json.load(handle)
 
     case_meta = raw_meta["experimental_case"]

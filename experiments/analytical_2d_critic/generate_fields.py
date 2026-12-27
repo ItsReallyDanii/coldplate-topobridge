@@ -340,10 +340,8 @@ def _format_rows(artifacts: Iterable[CaseArtifact]) -> list[str]:
     rows = []
     for artifact in artifacts:
         rows.append(
-            (
-                f"{artifact.case_id}: {artifact.provenance_class} | "
-                f"{artifact.geometry_case} | {artifact.npz_path}"
-            )
+            f"{artifact.case_id}: {artifact.provenance_class} | "
+            f"{artifact.geometry_case} | {artifact.npz_path}"
         )
     return rows
 

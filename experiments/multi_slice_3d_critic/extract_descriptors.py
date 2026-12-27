@@ -122,7 +122,7 @@ def extract_slice(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     sidecar_path = artifact_path.with_suffix(".meta.json")
-    with open(sidecar_path, "r", encoding="utf-8") as handle:
+    with open(sidecar_path, encoding="utf-8") as handle:
         raw_meta = json.load(handle)
 
     case_meta = raw_meta["experimental_case"]
@@ -396,7 +396,7 @@ def main() -> int:
     args = parser.parse_args()
 
     manifest_path = Path(args.manifest).resolve()
-    with open(manifest_path, "r", encoding="utf-8") as handle:
+    with open(manifest_path, encoding="utf-8") as handle:
         manifest = json.load(handle)
 
     seen_slice_ids: set[str] = set()
