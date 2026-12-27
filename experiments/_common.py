@@ -11,8 +11,8 @@ import io
 import json
 import subprocess
 import zipfile
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Dict, Iterable, List
 
 import numpy as np
 
@@ -70,7 +70,7 @@ def _make_cell_centered_grid(
     return x, y, x2d, y2d
 
 
-def _write_deterministic_npz(path: Path, arrays: Dict[str, np.ndarray]) -> None:
+def _write_deterministic_npz(path: Path, arrays: dict[str, np.ndarray]) -> None:
     path = Path(path)
     with zipfile.ZipFile(path, mode="w", compression=zipfile.ZIP_STORED) as archive:
         for key in sorted(arrays.keys()):
@@ -82,7 +82,7 @@ def _write_deterministic_npz(path: Path, arrays: Dict[str, np.ndarray]) -> None:
             archive.writestr(info, buffer.getvalue())
 
 
-def _write_json(path: Path, payload: Dict[str, object]) -> None:
+def _write_json(path: Path, payload: dict[str, object]) -> None:
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         json.dump(payload, handle, indent=2, sort_keys=True)
         handle.write("\n")
@@ -110,8 +110,8 @@ def _build_field_contract(
     artifact_path: Path,
     bundle,
     encoder_output,
-    raw_meta: Dict[str, object],
-) -> Dict[str, object]:
+    raw_meta: dict[str, object],
+) -> dict[str, object]:
     mag = encoder_output.magnitude_field
     fluid_mask = ~bundle.solid_mask.astype(bool)
     if fluid_mask.any():
@@ -156,7 +156,7 @@ def _bounded_complexity_index(
 
 
 def _descriptor_tokens(
-    case_meta: Dict[str, object],
+    case_meta: dict[str, object],
     complexity_index: float,
     deflection_fraction: float,
     acceleration_ratio: float,
@@ -164,7 +164,7 @@ def _descriptor_tokens(
     solid_fraction: float,
     *,
     extra_prefix_tokens: Iterable[str] = (),
-) -> List[str]:
+) -> list[str]:
     tokens = ["EXPERIMENTAL_SANDBOX"]
     tokens.extend(extra_prefix_tokens)
     tokens.extend(
@@ -215,15 +215,15 @@ def _descriptor_tokens(
 def _build_descriptor_summary(
     bundle,
     encoder_output,
-    case_meta: Dict[str, object],
+    case_meta: dict[str, object],
     *,
     descriptor_schema_id: str,
     experimental_label: str,
     format_note: str,
     interpretation_note: str,
     extra_prefix_tokens: Iterable[str] = (),
-    extra_fields: Dict[str, object] | None = None,
-) -> Dict[str, object]:
+    extra_fields: dict[str, object] | None = None,
+) -> dict[str, object]:
     active_mask = (~bundle.solid_mask.astype(bool)) & (~encoder_output.low_signal_mask)
     magnitude = encoder_output.magnitude_field
     theta = encoder_output.theta_field
@@ -275,7 +275,7 @@ def _build_descriptor_summary(
         extra_prefix_tokens=extra_prefix_tokens,
     )
 
-    summary: Dict[str, object] = {
+    summary: dict[str, object] = {
         "schema_version": "1.0.0",
         "descriptor_schema_id": descriptor_schema_id,
         "experimental_label": experimental_label,

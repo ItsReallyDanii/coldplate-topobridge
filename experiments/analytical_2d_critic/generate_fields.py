@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterable, List
 
 import numpy as np
 
@@ -56,7 +56,7 @@ def generate_cases(
     output_root: Path,
     nx: int = DEFAULT_NX,
     ny: int = DEFAULT_NY,
-) -> List[CaseArtifact]:
+) -> list[CaseArtifact]:
     """Write all sandbox field cases to ``output_root / fields``."""
     output_root = Path(output_root)
     fields_dir = output_root / "fields"
@@ -68,7 +68,7 @@ def generate_cases(
         _build_constricted_channel_case(nx=nx, ny=ny),
     ]
 
-    artifacts: List[CaseArtifact] = []
+    artifacts: list[CaseArtifact] = []
     git_sha = _get_repo_git_sha(output_root)
 
     for case_def in case_defs:
@@ -98,7 +98,7 @@ def generate_cases(
     return artifacts
 
 
-def _build_straight_channel_case(nx: int, ny: int) -> Dict[str, object]:
+def _build_straight_channel_case(nx: int, ny: int) -> dict[str, object]:
     x, _, _, y2d = _make_cell_centered_grid(nx=nx, ny=ny)
     height = np.full(nx, STRAIGHT_CHANNEL_HEIGHT, dtype=np.float64)
     u, v, solid_mask = _variable_height_channel_streamfunction(
@@ -107,7 +107,7 @@ def _build_straight_channel_case(nx: int, ny: int) -> Dict[str, object]:
         height=height,
     )
 
-    def build_meta(npz_path: Path, git_sha: str | None) -> Dict[str, object]:
+    def build_meta(npz_path: Path, git_sha: str | None) -> dict[str, object]:
         return _base_meta(
             case_id="straight_channel",
             geometry_case="uniform_straight_channel",
@@ -143,7 +143,7 @@ def _build_straight_channel_case(nx: int, ny: int) -> Dict[str, object]:
     }
 
 
-def _build_constricted_channel_case(nx: int, ny: int) -> Dict[str, object]:
+def _build_constricted_channel_case(nx: int, ny: int) -> dict[str, object]:
     x, _, _, y2d = _make_cell_centered_grid(nx=nx, ny=ny)
     throat_depth = 0.35
     throat_sigma = 0.12
@@ -156,7 +156,7 @@ def _build_constricted_channel_case(nx: int, ny: int) -> Dict[str, object]:
         height=height,
     )
 
-    def build_meta(npz_path: Path, git_sha: str | None) -> Dict[str, object]:
+    def build_meta(npz_path: Path, git_sha: str | None) -> dict[str, object]:
         return _base_meta(
             case_id="constricted_channel",
             geometry_case="smooth_constricted_channel",
@@ -199,7 +199,7 @@ def _build_constricted_channel_case(nx: int, ny: int) -> Dict[str, object]:
     }
 
 
-def _build_single_obstruction_case(nx: int, ny: int) -> Dict[str, object]:
+def _build_single_obstruction_case(nx: int, ny: int) -> dict[str, object]:
     _, _, x2d, y2d = _make_cell_centered_grid(nx=nx, ny=ny)
     half_height = 0.5 * STRAIGHT_CHANNEL_HEIGHT
     fluid_channel = np.abs(y2d) <= half_height
@@ -241,7 +241,7 @@ def _build_single_obstruction_case(nx: int, ny: int) -> Dict[str, object]:
     v[~fluid_mask] = 0.0
     solid_mask = (~fluid_mask).astype(np.uint8)
 
-    def build_meta(npz_path: Path, git_sha: str | None) -> Dict[str, object]:
+    def build_meta(npz_path: Path, git_sha: str | None) -> dict[str, object]:
         return _base_meta(
             case_id="single_obstruction",
             geometry_case="single_circular_obstruction_channel",
@@ -294,8 +294,8 @@ def _base_meta(
     ny: int,
     git_sha: str | None,
     source_artifact: str,
-    geometry_parameters: Dict[str, object] | None = None,
-) -> Dict[str, object]:
+    geometry_parameters: dict[str, object] | None = None,
+) -> dict[str, object]:
     return {
         "schema_version": "1.0.0",
         "source_repo": "coldplate-topobridge",
@@ -336,7 +336,7 @@ def _base_meta(
     }
 
 
-def _format_rows(artifacts: Iterable[CaseArtifact]) -> List[str]:
+def _format_rows(artifacts: Iterable[CaseArtifact]) -> list[str]:
     rows = []
     for artifact in artifacts:
         rows.append(

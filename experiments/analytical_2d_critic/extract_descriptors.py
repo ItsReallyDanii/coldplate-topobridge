@@ -5,8 +5,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Dict, Iterable
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_ROOT = REPO_ROOT / "src"
@@ -36,7 +36,7 @@ def extract_case(
     artifact_path: Path,
     output_dir: Path,
     low_signal_threshold: float = DEFAULT_LOW_SIGNAL_THRESHOLD,
-) -> Dict[str, object]:
+) -> dict[str, object]:
     """Encode one generated field and emit sandbox descriptor files."""
     artifact_path = Path(artifact_path).resolve()
     output_dir = Path(output_dir).resolve()
@@ -112,7 +112,7 @@ def extract_case(
     }
 
 
-def _format_cli_rows(result: Dict[str, object]) -> Iterable[str]:
+def _format_cli_rows(result: dict[str, object]) -> Iterable[str]:
     descriptor_stats = result["descriptor_summary"]["descriptor_stats"]
     yield (
         f"{result['case_id']}: {result['provenance_class']} | "
