@@ -253,7 +253,7 @@ class TestLoaderValidation:
     def test_scalar_loaded_when_present(self, tmp_path):
         ny, nx = 8, 8
         u, v, solid_mask = _make_uniform_field(ny, nx)
-        scalar = np.random.rand(ny, nx).astype(np.float64)
+        scalar = np.random.default_rng(0).random((ny, nx)).astype(np.float64)
         npz_path, _ = _write_npz_and_meta(tmp_path, u, v, solid_mask, scalar=scalar)
         bundle = load_field_bundle(str(npz_path))
         assert bundle.scalar is not None

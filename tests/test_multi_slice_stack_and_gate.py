@@ -9,7 +9,7 @@ import math
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 import numpy as np
 import pytest
@@ -77,7 +77,7 @@ def _make_synthetic_lofo_dataset(
     tb_helpful: bool = True,
     high_tpms_snr: bool = True,
     include_tb: bool = True,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Build a deterministic 4-family x 4-candidate = 16-candidate dataset.
 
     When `tb_helpful=True`, hotspot_temp_k depends on wetted_area_cm2, porosity,
@@ -91,7 +91,7 @@ def _make_synthetic_lofo_dataset(
         ("diamond_tpms", True, 2.0),
         ("gyroid_tpms", True, 3.0),
     ]
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     for fam_name, is_tpms, fam_offset in families:
         # 4 candidates per family: c2 looks best on geometry/hydraulics alone
         # (highest wetted_area, highest porosity, lowest log10_r_h), while c1 has
@@ -112,7 +112,7 @@ def _make_synthetic_lofo_dataset(
                 # Purely geometric temperature (TopoBridge adds pure noise)
                 hotspot_temp = base_temp + (0.2 if idx % 2 == 0 else -0.2)
 
-            row: Dict[str, Any] = {
+            row: dict[str, Any] = {
                 "candidate_id": f"{fam_name}_c{idx}",
                 "family": fam_name,
                 "is_tpms": is_tpms,
@@ -465,7 +465,7 @@ class TestLOFOBenchmarkAndPromotionGate:
         assert gv["promotion_status"] == "PROMOTION_ALLOWED"
 
     @staticmethod
-    def _valid_gate_verdict() -> Dict[str, Any]:
+    def _valid_gate_verdict() -> dict[str, Any]:
         return {
             "verdict": "PASS",
             "gate_passed": True,

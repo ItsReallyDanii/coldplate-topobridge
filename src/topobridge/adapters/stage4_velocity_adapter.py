@@ -36,7 +36,6 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Dict, Any, Tuple
 
 import numpy as np
 
@@ -61,7 +60,7 @@ class Stage4SliceConfig:
     velocity_field_path: str
     provenance_path: str
     slice_axis: str = "z"          # 'x', 'y', or 'z'
-    slice_index: Optional[int] = None  # None = midpoint
+    slice_index: int | None = None  # None = midpoint
     solid_threshold_fraction: float = _SOLID_DETECTION_FRACTION
     include_axial_as_scalar: bool = True
 
@@ -244,7 +243,7 @@ def _check_slice_index(sidx: int, dim_size: int, axis: str) -> None:
 
 def resolve_axial_slice_indices(
     dim_size: int,
-    slice_indices: Optional[list] = None,
+    slice_indices: list | None = None,
     n_slices: int = 5,
     margin_fraction: float = 0.1,
 ) -> list:
@@ -285,11 +284,11 @@ def load_stage4_field_stack(
     velocity_field_path: str,
     provenance_path: str,
     slice_axis: str = "z",
-    slice_indices: Optional[list] = None,
+    slice_indices: list | None = None,
     n_slices: int = 5,
     solid_threshold_fraction: float = _SOLID_DETECTION_FRACTION,
     include_axial_as_scalar: bool = True,
-) -> Tuple[list, list]:
+) -> tuple[list, list]:
     """Load an axial stack of 2D bridge FieldBundles from a 3D Stage 4 velocity_field.npz.
 
     Reads the 3D artifact once, resolves deterministic slice indices, and constructs

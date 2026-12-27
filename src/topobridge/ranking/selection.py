@@ -17,7 +17,8 @@ NOT_PROVEN: physical or topological equivalence with TopoStream vortex tokens.
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 
@@ -33,7 +34,7 @@ from topobridge.ranking.lofo_benchmark import (
 )
 
 
-SINGLE_SLICE_FORBIDDEN_FEATURES: Tuple[str, ...] = (
+SINGLE_SLICE_FORBIDDEN_FEATURES: tuple[str, ...] = (
     "theta_std",
     "grad_mean",
     "gradient_mean",
@@ -83,7 +84,7 @@ def validate_requested_features(
         )
 
 
-def _parse_finite_float(val: Any) -> Optional[float]:
+def _parse_finite_float(val: Any) -> float | None:
     """Parse a finite float, rejecting None, booleans, non-numeric values, NaN, and +/-Inf."""
     if val is None or isinstance(val, (bool, np.bool_)):
         return None
@@ -96,7 +97,7 @@ def _parse_finite_float(val: Any) -> Optional[float]:
     return parsed
 
 
-def verify_gate_artifact(gate_artifact: Optional[Dict[str, Any]]) -> Tuple[bool, List[str]]:
+def verify_gate_artifact(gate_artifact: dict[str, Any] | None) -> tuple[bool, list[str]]:
     """Independently verify a benchmark/gate artifact before enabling secondary ranking.
 
     Accepts either a full `run_lofo_benchmark()` report (containing `gate_verdict`)
@@ -113,7 +114,7 @@ def verify_gate_artifact(gate_artifact: Optional[Dict[str, Any]]) -> Tuple[bool,
     if not isinstance(gv, dict):
         return False, ["Invalid gate artifact structure."]
 
-    reasons: List[str] = []
+    reasons: list[str] = []
 
     if gv.get("verdict") != "PASS" or gv.get("gate_passed") is not True:
         reasons.append("Gate artifact verdict is not PASS.")
@@ -200,13 +201,13 @@ def verify_gate_artifact(gate_artifact: Optional[Dict[str, Any]]) -> Tuple[bool,
 
 
 def _rank_primary_physical(
-    candidates: Sequence[Dict[str, Any]],
+    candidates: Sequence[dict[str, Any]],
     *,
-    training_candidates: Optional[Sequence[Dict[str, Any]]] = None,
+    training_candidates: Sequence[dict[str, Any]] | None = None,
     alpha: float = 1.0,
     target_key: str = "hotspot_temp_k",
     id_key: str = "candidate_id",
-) -> Tuple[List[Dict[str, Any]], str]:
+) -> tuple[list[dict[str, Any]], str]:
     """Rank candidates using ONLY `wetted_area_cm2`, `porosity`, and `log10_r_h`.
 
     Zero dependency on any TopoBridge output.
@@ -284,17 +285,17 @@ def _rank_primary_physical(
 
 
 def select_candidates(
-    candidates: Sequence[Dict[str, Any]],
+    candidates: Sequence[dict[str, Any]],
     *,
-    gate_artifact: Optional[Dict[str, Any]] = None,
+    gate_artifact: dict[str, Any] | None = None,
     enable_secondary_topobridge: bool = False,
     feature_mode: str = "primary_physical",
-    requested_features: Optional[Sequence[str]] = None,
-    training_candidates: Optional[Sequence[Dict[str, Any]]] = None,
+    requested_features: Sequence[str] | None = None,
+    training_candidates: Sequence[dict[str, Any]] | None = None,
     alpha: float = 1.0,
     target_key: str = "hotspot_temp_k",
     id_key: str = "candidate_id",
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Run primary physical selection and optionally apply gated multi-slice TopoBridge.
 
     - Always blocks standalone TopoBridge ranking (`feature_mode='standalone_topobridge'`
@@ -329,10 +330,10 @@ def select_candidates(
 
     # Step 2: Gated secondary multi-slice TopoBridge ranking (disabled by default)
     secondary_applied = False
-    secondary_disabled_reasons: List[str] = []
+    secondary_disabled_reasons: list[str] = []
     final_ranking = list(primary_ranking)
-    secondary_method: Optional[str] = None
-    secondary_features_used: List[str] = []
+    secondary_method: str | None = None
+    secondary_features_used: list[str] = []
 
     if not enable_secondary_topobridge:
         secondary_disabled_reasons.append(
