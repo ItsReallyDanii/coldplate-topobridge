@@ -12,6 +12,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from _field_test_helpers import write_field_fixture
 
 from topobridge.adapters import stage4_velocity_adapter
 from topobridge.adapters.coldplate_field_loader import load_field_bundle
@@ -40,41 +41,15 @@ from topobridge.ranking import (
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-
-def _write_2d_slice(
-    tmp_path: Path,
-    name: str,
-    u: np.ndarray,
-    v: np.ndarray,
-    solid_mask: np.ndarray,
-    scalar: np.ndarray | None = None,
-) -> Path:
-    ny, nx = u.shape
-    npz_path = tmp_path / f"{name}.npz"
-    if scalar is not None:
-        np.savez(str(npz_path), u=u, v=v, solid_mask=solid_mask, scalar=scalar)
-    else:
-        np.savez(str(npz_path), u=u, v=v, solid_mask=solid_mask)
-
-    meta_path = tmp_path / f"{name}.meta.json"
-    with open(meta_path, "w", encoding="utf-8") as f:
-        json.dump(
-            {
-                "schema_version": "1.0.0",
-                "source_repo": "test_stack",
-                "source_stage": "synthetic",
-                "source_artifact": f"{name}.npz",
-                "source_commit": "deadbeef",
-                "preprocessing": ["synthetic_slice"],
-                "grid_nx": nx,
-                "grid_ny": ny,
-                "grid_dx": 0.1,
-                "grid_dy": 0.1,
-                "field_frozen_at": "2026-03-10T17:00:00Z",
-            },
-            f,
-        )
-    return npz_path
+_SLICE_META: dict[str, Any] = {
+    "source_repo": "test_stack",
+    "source_stage": "synthetic",
+    "source_commit": "deadbeef",
+    "preprocessing": ["synthetic_slice"],
+    "grid_dx": 0.1,
+    "grid_dy": 0.1,
+    "field_frozen_at": "2026-03-10T17:00:00Z",
+}
 
 
 def _make_synthetic_lofo_dataset(
@@ -159,7 +134,9 @@ class TestMultiSliceStackAggregation:
             v = dx / mag
             solid = np.zeros((ny, nx), dtype=np.uint8)
             scalar = np.full((ny, nx), 10.0, dtype=np.float64)
-            p = _write_2d_slice(tmp_path, f"slice_{k}", u, v, solid, scalar=scalar)
+            p = write_field_fixture(
+                tmp_path, u, v, solid, stem=f"slice_{k}", scalar=scalar, **_SLICE_META
+            )
             bundles.append(load_field_bundle(str(p)))
 
         out1 = encode_field_stack(bundles, slice_indices=[10, 20, 30], slice_axis="z")
@@ -200,7 +177,15 @@ class TestMultiSliceStackAggregation:
             v = np.full((ny, nx), 1e-10, dtype=np.float64)
             solid = np.zeros((ny, nx), dtype=np.uint8)
             scalar = np.full((ny, nx), 100.0, dtype=np.float64)
-            p = _write_2d_slice(tmp_path, f"zero_trans_{k}", u, v, solid, scalar=scalar)
+            p = write_field_fixture(
+                tmp_path,
+                u,
+                v,
+                solid,
+                stem=f"zero_trans_{k}",
+                scalar=scalar,
+                **_SLICE_META,
+            )
             bundles.append(load_field_bundle(str(p)))
 
         out = encode_field_stack(bundles, slice_indices=[5, 15, 25], slice_axis="z")
@@ -277,7 +262,15 @@ class TestMultiSliceStackAggregation:
         solid[:2, :2] = 1
         scalar = np.full((ny, nx), 12.5, dtype=np.float64)
 
-        p = _write_2d_slice(tmp_path, "include_records_cmp", u, v, solid, scalar=scalar)
+        p = write_field_fixture(
+            tmp_path,
+            u,
+            v,
+            solid,
+            stem="include_records_cmp",
+            scalar=scalar,
+            **_SLICE_META,
+        )
         bundle = load_field_bundle(str(p))
 
         out_with = field_to_signatures(bundle, include_records=True)
@@ -309,8 +302,14 @@ class TestMultiSliceStackAggregation:
         else:
             scalar = np.full((ny, nx), np.nan, dtype=np.float64)
 
-        p = _write_2d_slice(
-            tmp_path, f"scalar_{scalar_kind}", u, v, solid, scalar=scalar
+        p = write_field_fixture(
+            tmp_path,
+            u,
+            v,
+            solid,
+            stem=f"scalar_{scalar_kind}",
+            scalar=scalar,
+            **_SLICE_META,
         )
         bundle = load_field_bundle(str(p))
 
@@ -336,8 +335,14 @@ class TestMultiSliceStackAggregation:
             v = dx / mag
             solid = np.zeros((ny, nx), dtype=np.uint8)
             scalar = np.full((ny, nx), 10.0 + k, dtype=np.float64)
-            p = _write_2d_slice(
-                tmp_path, f"no_hash_slice_{k}", u, v, solid, scalar=scalar
+            p = write_field_fixture(
+                tmp_path,
+                u,
+                v,
+                solid,
+                stem=f"no_hash_slice_{k}",
+                scalar=scalar,
+                **_SLICE_META,
             )
             bundles.append(load_field_bundle(str(p)))
 

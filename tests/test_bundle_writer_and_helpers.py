@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 import jsonschema
 import numpy as np
 import pytest
+from _field_test_helpers import write_field_fixture
 
 from topobridge.adapters import coldplate_field_loader, stage4_velocity_adapter
 from topobridge.adapters.coldplate_field_loader import load_field_bundle
@@ -33,28 +34,19 @@ def _write_2d_field(tmp_path: Path, solid_all: bool = False) -> Path:
         solid_mask = np.zeros((ny, nx), dtype=np.uint8)
         solid_mask[0, :] = 1
 
-    npz_path = tmp_path / "sample.npz"
-    np.savez(str(npz_path), u=u, v=v, solid_mask=solid_mask)
-    meta_path = tmp_path / "sample.meta.json"
-    meta_path.write_text(
-        json.dumps(
-            {
-                "schema_version": "1.0.0",
-                "source_repo": "test_repo",
-                "source_stage": "unit_test",
-                "source_artifact": "sample.npz",
-                "source_commit": "abc1234",
-                "preprocessing": [],
-                "grid_nx": nx,
-                "grid_ny": ny,
-                "grid_dx": None,
-                "grid_dy": None,
-                "field_frozen_at": "2026-03-10T17:00:00Z",
-            }
-        ),
-        encoding="utf-8",
+    return write_field_fixture(
+        tmp_path,
+        u,
+        v,
+        solid_mask,
+        stem="sample",
+        source_repo="test_repo",
+        source_stage="unit_test",
+        source_artifact="sample.npz",
+        source_commit="abc1234",
+        preprocessing=[],
+        field_frozen_at="2026-03-10T17:00:00Z",
     )
-    return npz_path
 
 
 def _write_stage4_field(tmp_path: Path) -> tuple[Path, Path]:
