@@ -143,12 +143,12 @@ class TestSliceSweep:
         slices = [1, 2, 4, 6]
 
         volume_loads = 0
-        orig_load_volume = stage4_velocity_adapter._load_stage4_volume
+        orig_load_bundles = stage4_velocity_adapter._load_stage4_field_bundles
 
-        def _counting_load_volume(*args, **kwargs):
+        def _counting_load_bundles(*args, **kwargs):
             nonlocal volume_loads
             volume_loads += 1
-            return orig_load_volume(*args, **kwargs)
+            return orig_load_bundles(*args, **kwargs)
 
         include_records_flags: list[bool] = []
         orig_encode = slice_sweep.field_to_signatures
@@ -158,7 +158,9 @@ class TestSliceSweep:
             return orig_encode(bundle, *args, **kwargs)
 
         monkeypatch.setattr(
-            stage4_velocity_adapter, "_load_stage4_volume", _counting_load_volume
+            stage4_velocity_adapter,
+            "_load_stage4_field_bundles",
+            _counting_load_bundles,
         )
         monkeypatch.setattr(slice_sweep, "field_to_signatures", _spying_encode)
 
