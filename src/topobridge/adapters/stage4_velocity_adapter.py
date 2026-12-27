@@ -283,24 +283,6 @@ def _build_stage4_provenance(
     )
 
 
-def _parse_stage4_provenance(
-    prov_path: Path,
-    grid_nx: int,
-    grid_ny: int,
-    slice_axis: str,
-    slice_index: int,
-) -> FieldProvenance:
-    """Parse coldplate-design-engine Stage 4 provenance.json into a FieldProvenance.
-
-    Maps stage4 fields to bridge field contract provenance schema.
-    All field name mappings are explicit — no assumptions about semantics.
-    """
-    with open(prov_path, encoding="utf-8") as f:
-        raw = json.load(f)
-
-    return _build_stage4_provenance(raw, grid_nx, grid_ny, slice_axis, slice_index)
-
-
 def _check_slice_index(sidx: int, dim_size: int, axis: str) -> None:
     if not (0 <= sidx < dim_size):
         raise ValueError(

@@ -17,10 +17,8 @@ if str(EXPERIMENTS_ROOT) not in sys.path:
     sys.path.insert(0, str(EXPERIMENTS_ROOT))
 
 from _common import (
-    _bounded_complexity_index,
     _build_descriptor_summary,
     _build_field_contract,
-    _descriptor_tokens,
     _write_json,
 )
 from topobridge.adapters.coldplate_field_loader import load_field_bundle
