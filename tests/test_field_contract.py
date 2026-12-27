@@ -10,10 +10,10 @@ Tests:
 """
 
 import json
-from pathlib import Path
 
 import numpy as np
 import pytest
+from _field_test_helpers import make_uniform_field, write_field_fixture
 
 # We need jsonschema available for schema tests
 try:
@@ -36,47 +36,14 @@ from topobridge.io.schema_validate import (
 
 # --- Fixtures ---
 
-
-def _write_npz_and_meta(
-    tmp_path: Path, u, v, solid_mask, scalar=None, meta_overrides=None
-):
-    """Helper: write .npz + .meta.json to tmp_path, return (npz_path, meta_path)."""
-    npz_path = tmp_path / "test_field.npz"
-    if scalar is not None:
-        np.savez(str(npz_path), u=u, v=v, solid_mask=solid_mask, scalar=scalar)
-    else:
-        np.savez(str(npz_path), u=u, v=v, solid_mask=solid_mask)
-
-    ny, nx = u.shape
-    meta = {
-        "schema_version": "1.0.0",
-        "source_repo": "test_repo",
-        "source_stage": "test_stage",
-        "source_artifact": "test/artifact.npy",
-        "source_commit": None,
-        "preprocessing": [],
-        "grid_nx": nx,
-        "grid_ny": ny,
-        "grid_dx": None,
-        "grid_dy": None,
-        "field_frozen_at": "2026-03-10T17:00:00Z",
-    }
-    if meta_overrides:
-        meta.update(meta_overrides)
-
-    meta_path = tmp_path / "test_field.meta.json"
-    with open(meta_path, "w") as f:
-        json.dump(meta, f)
-
-    return npz_path, meta_path
-
-
-def _make_uniform_field(ny=8, nx=8):
-    """Uniform rightward flow, no solid region."""
-    u = np.ones((ny, nx), dtype=np.float64)
-    v = np.zeros((ny, nx), dtype=np.float64)
-    solid_mask = np.zeros((ny, nx), dtype=np.uint8)
-    return u, v, solid_mask
+_CONTRACT_META = {
+    "stem": "test_field",
+    "source_repo": "test_repo",
+    "source_stage": "test_stage",
+    "source_artifact": "test/artifact.npy",
+    "preprocessing": [],
+    "field_frozen_at": "2026-03-10T17:00:00Z",
+}
 
 
 # --- Schema validation tests ---
@@ -86,8 +53,8 @@ def _make_uniform_field(ny=8, nx=8):
 class TestFieldFrameSchemaValidation:
     def test_valid_record_passes(self, tmp_path):
         ny, nx = 8, 8
-        u, v, solid_mask = _make_uniform_field(ny, nx)
-        npz_path, _ = _write_npz_and_meta(tmp_path, u, v, solid_mask)
+        u, v, solid_mask = make_uniform_field(ny=ny, nx=nx)
+        npz_path = write_field_fixture(tmp_path, u, v, solid_mask, **_CONTRACT_META)
         bundle = load_field_bundle(str(npz_path))
         output = field_to_signatures(bundle)
 
@@ -146,8 +113,8 @@ class TestFieldFrameSchemaValidation:
 
     def test_valid_signature_record_passes(self, tmp_path):
         ny, nx = 4, 4
-        u, v, solid_mask = _make_uniform_field(ny, nx)
-        npz_path, _ = _write_npz_and_meta(tmp_path, u, v, solid_mask)
+        u, v, solid_mask = make_uniform_field(ny=ny, nx=nx)
+        npz_path = write_field_fixture(tmp_path, u, v, solid_mask, **_CONTRACT_META)
         bundle = load_field_bundle(str(npz_path))
         output = field_to_signatures(bundle)
         # Check first record
@@ -517,7 +484,7 @@ class TestLoaderValidation:
         u[0, 0] = np.nan
         v = np.zeros((ny, nx), dtype=np.float64)
         solid_mask = np.zeros((ny, nx), dtype=np.uint8)
-        npz_path, _ = _write_npz_and_meta(tmp_path, u, v, solid_mask)
+        npz_path = write_field_fixture(tmp_path, u, v, solid_mask, **_CONTRACT_META)
         with pytest.raises(ValueError, match="NaN"):
             load_field_bundle(str(npz_path))
 
@@ -526,13 +493,13 @@ class TestLoaderValidation:
         u = np.ones((ny, nx), dtype=np.float64)
         v = np.zeros((ny, nx), dtype=np.float64)
         solid_mask = np.full((ny, nx), 2, dtype=np.uint8)  # invalid value 2
-        npz_path, _ = _write_npz_and_meta(tmp_path, u, v, solid_mask)
+        npz_path = write_field_fixture(tmp_path, u, v, solid_mask, **_CONTRACT_META)
         with pytest.raises(ValueError, match="solid_mask"):
             load_field_bundle(str(npz_path))
 
     def test_missing_provenance_raises(self, tmp_path):
         ny, nx = 8, 8
-        u, v, solid_mask = _make_uniform_field(ny, nx)
+        u, v, solid_mask = make_uniform_field(ny=ny, nx=nx)
         npz_path = tmp_path / "noprov.npz"
         np.savez(str(npz_path), u=u, v=v, solid_mask=solid_mask)
         # No sidecar written
@@ -563,24 +530,26 @@ class TestLoaderValidation:
 
     def test_sha256_is_recorded(self, tmp_path):
         ny, nx = 8, 8
-        u, v, solid_mask = _make_uniform_field(ny, nx)
-        npz_path, _ = _write_npz_and_meta(tmp_path, u, v, solid_mask)
+        u, v, solid_mask = make_uniform_field(ny=ny, nx=nx)
+        npz_path = write_field_fixture(tmp_path, u, v, solid_mask, **_CONTRACT_META)
         bundle = load_field_bundle(str(npz_path))
         assert len(bundle.input_sha256) == 64
         assert all(c in "0123456789abcdef" for c in bundle.input_sha256)
 
     def test_scalar_loaded_when_present(self, tmp_path):
         ny, nx = 8, 8
-        u, v, solid_mask = _make_uniform_field(ny, nx)
+        u, v, solid_mask = make_uniform_field(ny=ny, nx=nx)
         scalar = np.random.default_rng(0).random((ny, nx)).astype(np.float64)
-        npz_path, _ = _write_npz_and_meta(tmp_path, u, v, solid_mask, scalar=scalar)
+        npz_path = write_field_fixture(
+            tmp_path, u, v, solid_mask, scalar=scalar, **_CONTRACT_META
+        )
         bundle = load_field_bundle(str(npz_path))
         assert bundle.scalar is not None
         assert bundle.scalar.shape == (ny, nx)
 
     def test_scalar_absent_when_not_provided(self, tmp_path):
         ny, nx = 8, 8
-        u, v, solid_mask = _make_uniform_field(ny, nx)
-        npz_path, _ = _write_npz_and_meta(tmp_path, u, v, solid_mask)
+        u, v, solid_mask = make_uniform_field(ny=ny, nx=nx)
+        npz_path = write_field_fixture(tmp_path, u, v, solid_mask, **_CONTRACT_META)
         bundle = load_field_bundle(str(npz_path))
         assert bundle.scalar is None
