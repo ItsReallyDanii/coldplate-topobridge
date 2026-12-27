@@ -21,11 +21,9 @@ if str(EXPERIMENTS_ROOT) not in sys.path:
     sys.path.insert(0, str(EXPERIMENTS_ROOT))
 
 from _common import (
-    DOMAIN_X_MAX,
-    DOMAIN_X_MIN,
-    DOMAIN_Y_MAX,
-    DOMAIN_Y_MIN,
     STRAIGHT_CHANNEL_HEIGHT,
+    _build_sidecar_meta,
+    _circular_obstruction_channel,
     _get_repo_git_sha,
     _make_cell_centered_grid,
     _variable_height_channel_streamfunction,
@@ -36,7 +34,6 @@ from _common import (
 
 EXPERIMENT_LABEL = "EXPERIMENTAL_SANDBOX_MULTI_SLICE_3D_CRITIC"
 EXPERIMENT_ID = "multi_slice_3d_critic_v1"
-FIXED_FROZEN_AT = "2026-03-11T00:00:00Z"
 DEFAULT_NX = 96
 DEFAULT_NY = 64
 DEFAULT_N_SLICES = 5
@@ -300,14 +297,21 @@ def _build_obstruction_stack_case(
         obstacle_radius = 0.090 + 0.015 * (np.sin(np.pi * phase) ** 2)
         wake_strength = 0.28 + 0.08 * phase
         gap_boost = 0.22 + 0.06 * (1.0 - phase)
-        u, v, solid_mask = _single_obstruction_channel(
+        u, v, solid_mask = _circular_obstruction_channel(
             nx=nx,
             ny=ny,
             obstacle_cx=obstacle_cx,
             obstacle_cy=obstacle_cy,
             obstacle_radius=obstacle_radius,
+            dipole_u_coeff=0.48,
+            dipole_v_coeff=0.58,
             wake_strength=wake_strength,
+            wake_x_offset_radii=1.45,
+            wake_x_scale=0.18,
+            wake_y_scale=0.11,
             gap_boost=gap_boost,
+            gap_y_scale=0.06,
+            gap_x_scale=0.22,
         )
         u, v = _apply_bounded_perturbation(
             u=u,
@@ -500,55 +504,6 @@ def _build_constriction_stack_case(
     }
 
 
-def _single_obstruction_channel(
-    nx: int,
-    ny: int,
-    obstacle_cx: float,
-    obstacle_cy: float,
-    obstacle_radius: float,
-    wake_strength: float,
-    gap_boost: float,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    _, _, x2d, y2d = _make_cell_centered_grid(nx=nx, ny=ny)
-    half_height = 0.5 * STRAIGHT_CHANNEL_HEIGHT
-    fluid_channel = np.abs(y2d) <= half_height
-
-    dx = x2d - obstacle_cx
-    dy = y2d - obstacle_cy
-    radius = np.sqrt(dx**2 + dy**2)
-    theta = np.arctan2(dy, dx)
-    obstacle_mask = radius <= obstacle_radius
-
-    eta = np.zeros_like(y2d, dtype=np.float64)
-    eta[fluid_channel] = y2d[fluid_channel] / half_height
-    u_base = np.zeros_like(y2d, dtype=np.float64)
-    u_base[fluid_channel] = 1.0 - eta[fluid_channel] ** 2
-
-    ratio = (obstacle_radius**2) / np.maximum(radius**2, obstacle_radius**2 * 1.0001)
-    u = u_base * (1.0 - 0.48 * ratio * np.cos(2.0 * theta))
-    v = -0.58 * u_base * ratio * np.sin(2.0 * theta)
-
-    wake = 1.0 - (
-        wake_strength
-        * np.exp(-((x2d - (obstacle_cx + 1.45 * obstacle_radius)) / 0.18) ** 2)
-        * np.exp(-((y2d - obstacle_cy) / 0.11) ** 2)
-        * (x2d > obstacle_cx)
-    )
-    gap_enhancement = 1.0 + (
-        gap_boost
-        * np.exp(-((np.abs(dy) - obstacle_radius) / 0.06) ** 2)
-        * np.exp(-(dx / 0.22) ** 2)
-    )
-
-    fluid_mask = fluid_channel & (~obstacle_mask)
-    u = np.clip(u * wake * gap_enhancement, 0.0, 2.0)
-    v = np.clip(v * wake, -1.0, 1.0)
-    u[~fluid_mask] = 0.0
-    v[~fluid_mask] = 0.0
-    solid_mask = (~fluid_mask).astype(np.uint8)
-    return u.astype(np.float64), v.astype(np.float64), solid_mask
-
-
 def _make_z_positions(n_slices: int) -> np.ndarray:
     if n_slices < 3:
         raise ValueError("n_slices must be >= 3 for the bounded multi-slice critic.")
@@ -648,38 +603,29 @@ def _base_meta(
     perturbation: PerturbationConfig | None = None,
 ) -> dict[str, object]:
     perturbation_payload = _normalize_perturbation_config(perturbation).to_dict()
-    return {
-        "schema_version": "1.0.0",
-        "source_repo": "coldplate-topobridge",
-        "source_stage": "experimental_multi_slice_3d_critic",
-        "source_artifact": source_artifact,
-        "source_commit": git_sha,
-        "preprocessing": [
+    return _build_sidecar_meta(
+        source_stage="experimental_multi_slice_3d_critic",
+        source_artifact=source_artifact,
+        git_sha=git_sha,
+        preprocessing=[
             "EXPERIMENTAL_SANDBOX",
             "multi_slice_3d_critic_case_generation",
         ],
-        "grid_nx": nx,
-        "grid_ny": ny,
-        "grid_dx": (DOMAIN_X_MAX - DOMAIN_X_MIN) / nx,
-        "grid_dy": (DOMAIN_Y_MAX - DOMAIN_Y_MIN) / ny,
-        "field_frozen_at": FIXED_FROZEN_AT,
-        "experimental_case": {
-            "experiment_label": EXPERIMENT_LABEL,
-            "experiment_id": EXPERIMENT_ID,
-            "case_id": case_id,
-            "geometry_case": geometry_case,
-            "provenance_class": provenance_class,
-            "description": description,
-            "physics_note": physics_note,
-            "domain_bounds": {
-                "x_min": DOMAIN_X_MIN,
-                "x_max": DOMAIN_X_MAX,
-                "y_min": DOMAIN_Y_MIN,
-                "y_max": DOMAIN_Y_MAX,
-                "z_min": DOMAIN_Z_MIN,
-                "z_max": DOMAIN_Z_MAX,
-            },
-            "geometry_parameters": geometry_parameters or {},
+        nx=nx,
+        ny=ny,
+        experiment_label=EXPERIMENT_LABEL,
+        experiment_id=EXPERIMENT_ID,
+        case_id=case_id,
+        geometry_case=geometry_case,
+        provenance_class=provenance_class,
+        description=description,
+        physics_note=physics_note,
+        geometry_parameters=geometry_parameters,
+        extra_domain_bounds={
+            "z_min": DOMAIN_Z_MIN,
+            "z_max": DOMAIN_Z_MAX,
+        },
+        extra_case_fields={
             "experimental_controls": {
                 "grid_nx": nx,
                 "grid_ny": ny,
@@ -693,16 +639,16 @@ def _base_meta(
                 "z_position": z_position,
                 "slice_generation_rule": slice_generation_rule,
             },
-            "scope_guardrails": [
-                "EXPERIMENTAL_SANDBOX only",
-                "No physical realism claim",
-                "No vortex correspondence claim",
-                "No TopoStream semantic compatibility claim",
-                "No validated ranking of 3D TPMS coldplate candidates",
-                "No physics validation claim",
-            ],
         },
-    }
+        scope_guardrails=[
+            "EXPERIMENTAL_SANDBOX only",
+            "No physical realism claim",
+            "No vortex correspondence claim",
+            "No TopoStream semantic compatibility claim",
+            "No validated ranking of 3D TPMS coldplate candidates",
+            "No physics validation claim",
+        ],
+    )
 
 
 def _build_case_manifest(

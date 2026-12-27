@@ -48,11 +48,7 @@ python repo_librarian/check_in.py validate
 # Build wheel/sdist and verify the built wheel in a clean venv outside the repository
 python -m pip install build
 rm -rf dist && python -m build
-SMOKE_DIR="$(mktemp -d)"
-python -m venv "${SMOKE_DIR}/venv"
-"${SMOKE_DIR}/venv/bin/pip" install dist/topobridge-*.whl
-(cd "${SMOKE_DIR}" && "${SMOKE_DIR}/venv/bin/topobridge" --help >/dev/null && "${SMOKE_DIR}/venv/bin/python" -c "from topobridge.io.schema_validate import validate_field_frame; validate_field_frame({'schema_version':'1.0.0','bridge_schema_id':'bridge_field_frame','input_file':'smoke.npz','input_sha256':'a'*64,'provenance':{'schema_version':'1.0.0','source_repo':'smoke','source_stage':'stage1','source_artifact':'smoke.npz','preprocessing':[],'grid_nx':4,'grid_ny':4,'field_frozen_at':'2026-03-10T17:00:00Z'},'field_shape':[4,4],'field_dtype':'float64','has_scalar':False,'solid_mask_fraction':0.0,'low_signal_fraction':0.0,'low_signal_threshold':0.01,'magnitude_stats':{'mean':1.0,'std':0.0,'min':1.0,'max':1.0}})")
-rm -rf "${SMOKE_DIR}"
+./scripts/smoke_test_wheel.sh
 ```
 
 All commands must exit with status `0`. Do not skip or weaken existing tests in `tests/` or catalog validation checks in `repo_librarian/check_in.py`.
@@ -74,4 +70,9 @@ All commands must exit with status `0`. Do not skip or weaken existing tests in 
 ./scripts/sync_main_ruleset.sh --check --allow-unverified-auto-merge
 ```
 
-- `Ruleset Drift Audit` (`.github/workflows/ruleset-drift-audit.yml`) runs automatically on `pull_request` targeting `main` (running `--check-local`) and on `push` to `main` (running `--check --allow-unverified-auto-merge`) when `.github/rulesets/main.json`, `.github/workflows/ci.yml`, `.github/workflows/ruleset-drift-audit.yml`, or `scripts/sync_main_ruleset.sh` changes, in addition to its daily `schedule` and manual `workflow_dispatch` triggers.
+- `Ruleset Drift Audit` (`.github/workflows/ruleset-drift-audit.yml`) runs the read-only `audit-main-ruleset` job (`permissions: contents: read`, `GH_TOKEN: ${{ github.token }}`) automatically on `pull_request` targeting `main` (`--check-local`) and on `push` to `main` (`--check --allow-unverified-auto-merge`) when `.github/rulesets/main.json`, `.github/workflows/ci.yml`, `.github/workflows/ruleset-drift-audit.yml`, or `scripts/sync_main_ruleset.sh` changes, as well as on its daily `schedule` and default manual `workflow_dispatch` (`apply_ruleset=false`) triggers. When live drift is detected, `audit-main-ruleset` also checks whether the `ruleset-admin` environment is configured or still requires one-time admin bootstrap and prints tailored remediation steps.
+- Maintainers can also apply `.github/rulesets/main.json` and enable `allow_auto_merge=true` without local admin CLI setup via the gated `workflow_dispatch` apply path (`apply_ruleset=true`). One-time admin bootstrap requires creating the `ruleset-admin` GitHub environment with required reviewer approval and a `main`-only deployment branch policy, and storing `RULESET_ADMIN_TOKEN` (a least-privilege GitHub App installation token or fine-grained PAT scoped strictly to repository Administration read/write on this repository) as an environment secret. Before mutating live settings, the `apply-main-ruleset` job runs a preflight check that verifies `RULESET_ADMIN_TOKEN` presence and repository Administration access (`GET /repos/{owner}/{repo}` metadata and `GET /repos/{owner}/{repo}/rulesets`), failing fast with exact bootstrap steps if the environment, secret, or permission is missing, and then runs `./scripts/sync_main_ruleset.sh --apply --repo "${GITHUB_REPOSITORY}"` to apply `.github/rulesets/main.json` and verify `allow_auto_merge=true`:
+
+```bash
+gh workflow run ruleset-drift-audit.yml --ref main -f apply_ruleset=true
+```

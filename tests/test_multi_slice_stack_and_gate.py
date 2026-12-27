@@ -4,9 +4,11 @@ harness, Navier-Stokes CHT promotion gate, and CLI subcommands.
 
 from __future__ import annotations
 
+import gc
 import json
 import subprocess
 import sys
+import tracemalloc
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +36,7 @@ from topobridge.ranking import (
     COMBINED_FEATURES,
     PRIMARY_FEATURES,
     TOPOBRIDGE_STACK_FEATURES,
+    WETTED_AREA_ONLY_FEATURES,
     WITHIN_FAMILY_FEATURE_PRESETS,
     SingleSliceRankingBlockedError,
     StandaloneTopoBridgeBlockedError,
@@ -47,6 +50,7 @@ from topobridge.ranking import (
     spearman_rho,
     verify_gate_artifact,
 )
+from topobridge.ranking.lofo_benchmark import _average_ranks
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -576,6 +580,178 @@ class TestMultiSliceStackAggregation:
             )
         assert opened_handles[-1].fid is None
 
+        # 6. NaN in sliced u/v raises ValueError and closes handle
+        nan_vel = tmp_path / "nan_vel.npz"
+        nan_vx = arr.copy()
+        nan_vx[1, 1, 2] = np.nan
+        np.savez_compressed(str(nan_vel), vx=nan_vx, vy=arr, vz=arr)
+        with pytest.raises(ValueError, match="NaN found in sliced velocity field"):
+            load_stage4_field_bundle(
+                Stage4SliceConfig(
+                    velocity_field_path=str(nan_vel),
+                    provenance_path=str(prov_path),
+                    slice_axis="z",
+                    slice_index=2,
+                )
+            )
+        assert opened_handles[-1].fid is None
+
+        # 7. Mismatched axial component shape still raises when scalar is disabled
+        bad_vz_vel = tmp_path / "bad_vz_shape.npz"
+        np.savez_compressed(
+            str(bad_vz_vel),
+            vx=arr,
+            vy=arr,
+            vz=np.ones((4, 4, 3), dtype=np.float64),
+        )
+        with pytest.raises(ValueError, match="must all have the same shape"):
+            load_stage4_field_stack(
+                str(bad_vz_vel),
+                str(prov_path),
+                slice_axis="z",
+                include_axial_as_scalar=False,
+            )
+        assert opened_handles[-1].fid is None
+
+    @pytest.mark.parametrize("dtype", [np.float32, np.float64])
+    @pytest.mark.parametrize("compressed", [False, True])
+    def test_stage4_streaming_stack_peak_memory_and_bit_identical_parity(
+        self, tmp_path, dtype, compressed
+    ):
+        shape = (64, 68, 72)
+        rng = np.random.default_rng(2026)
+        vx = rng.standard_normal(shape).astype(dtype)
+        vy = rng.standard_normal(shape).astype(dtype)
+        vz = rng.standard_normal(shape).astype(dtype)
+        # Include exact zero-velocity solid cells
+        vx[:6, :6, :] = 0.0
+        vy[:6, :6, :] = 0.0
+        vz[:6, :6, :] = 0.0
+
+        vel_path = tmp_path / f"vel_{dtype.__name__}_{compressed}.npz"
+        prov_path = tmp_path / "provenance.json"
+        saver = np.savez_compressed if compressed else np.savez
+        saver(str(vel_path), vx=vx, vy=vy, vz=vz)
+        prov_path.write_text(
+            json.dumps(
+                {
+                    "candidate_id": "streaming_parity_cand",
+                    "stage": "stage4_sim",
+                    "git_sha": "abcdef012345",
+                    "timestamp": "2026-03-10T17:00:00Z",
+                    "simulation": {"grid": {"voxel_size_mm": 0.2}},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # Measure peak traced memory during multi-slice stack load
+        gc.collect()
+        tracemalloc.start()
+        try:
+            bundles_z, resolved_z = load_stage4_field_stack(
+                str(vel_path),
+                str(prov_path),
+                slice_axis="z",
+                n_slices=5,
+            )
+            _, peak_bytes = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        single_f64_volume_bytes = int(np.prod(shape)) * np.dtype(np.float64).itemsize
+        three_f64_volumes_bytes = 3 * single_f64_volume_bytes
+        # Streaming keeps peak memory well below three full 3D float64 volumes
+        assert peak_bytes < three_f64_volumes_bytes * 0.65, (
+            f"Peak traced memory {peak_bytes} bytes too high relative to "
+            f"3x float64 volumes ({three_f64_volumes_bytes} bytes) "
+            f"for dtype={dtype.__name__}, compressed={compressed}"
+        )
+        assert len(bundles_z) == len(resolved_z) == 5
+
+        # Reference eager float64 volumes for bit-identical parity across x, y, z axes
+        vx_f64 = vx.astype(np.float64)
+        vy_f64 = vy.astype(np.float64)
+        vz_f64 = vz.astype(np.float64)
+        axis_indices = {"x": [5, 32, 58], "y": [4, 34, 62], "z": [6, 36, 65]}
+
+        for axis, indices in axis_indices.items():
+            for include_scalar in (True, False):
+                stack_bundles, resolved = load_stage4_field_stack(
+                    str(vel_path),
+                    str(prov_path),
+                    slice_axis=axis,
+                    slice_indices=indices,
+                    include_axial_as_scalar=include_scalar,
+                )
+                assert resolved == indices
+
+                for sidx, bundle in zip(indices, stack_bundles, strict=True):
+                    if axis == "z":
+                        ref_u = vx_f64[:, :, sidx].T.copy()
+                        ref_v = vy_f64[:, :, sidx].T.copy()
+                        ref_scalar = (
+                            vz_f64[:, :, sidx].T.copy() if include_scalar else None
+                        )
+                    elif axis == "y":
+                        ref_u = vx_f64[:, sidx, :].T.copy()
+                        ref_v = vz_f64[:, sidx, :].T.copy()
+                        ref_scalar = (
+                            vy_f64[:, sidx, :].T.copy() if include_scalar else None
+                        )
+                    else:
+                        ref_u = vy_f64[sidx, :, :].T.copy()
+                        ref_v = vz_f64[sidx, :, :].T.copy()
+                        ref_scalar = (
+                            vx_f64[sidx, :, :].T.copy() if include_scalar else None
+                        )
+
+                    ref_mag = np.sqrt(
+                        ref_u**2
+                        + ref_v**2
+                        + (ref_scalar**2 if ref_scalar is not None else 0)
+                    )
+                    ref_max = ref_mag.max()
+                    ref_thresh = 1e-3 * ref_max if ref_max > 0 else 0.0
+                    ref_solid = (ref_mag < ref_thresh).astype(np.uint8)
+
+                    assert bundle.u.dtype == np.float64
+                    assert bundle.v.dtype == np.float64
+                    assert bundle.u.base is None
+                    assert bundle.v.base is None
+                    assert np.array_equal(bundle.u, ref_u)
+                    assert np.array_equal(bundle.v, ref_v)
+                    assert np.array_equal(bundle.solid_mask, ref_solid)
+
+                    if include_scalar:
+                        assert bundle.scalar is not None
+                        assert bundle.scalar.dtype == np.float64
+                        assert bundle.scalar.base is None
+                        assert np.array_equal(bundle.scalar, ref_scalar)
+                    else:
+                        assert bundle.scalar is None
+
+                    single = load_stage4_field_bundle(
+                        Stage4SliceConfig(
+                            velocity_field_path=str(vel_path),
+                            provenance_path=str(prov_path),
+                            slice_axis=axis,
+                            slice_index=sidx,
+                            include_axial_as_scalar=include_scalar,
+                        )
+                    )
+                    assert np.array_equal(single.u, bundle.u)
+                    assert np.array_equal(single.v, bundle.v)
+                    assert np.array_equal(single.solid_mask, bundle.solid_mask)
+                    if include_scalar:
+                        assert single.scalar is not None
+                        assert single.scalar.base is None
+                        assert np.array_equal(single.scalar, bundle.scalar)
+                    else:
+                        assert single.scalar is None
+                    assert single.input_sha256 == bundle.input_sha256
+                    assert single.provenance.to_dict() == bundle.provenance.to_dict()
+
 
 class TestPrimarySelectionAndGuardrails:
     def test_primary_selection_runs_without_any_topobridge_features(self):
@@ -977,6 +1153,190 @@ class TestLOFOBenchmarkAndPromotionGate:
         candidates = _make_synthetic_lofo_dataset(tb_helpful=True, high_tpms_snr=True)
         with pytest.raises(ValueError, match=r"Regularization alpha must be >= 0\.0"):
             evaluate_lofo_model(candidates, PRIMARY_FEATURES, alpha=-0.25)
+
+    def test_average_ranks_vectorized_matches_reference_loop(self):
+        def _ref_average_ranks(values: np.ndarray) -> np.ndarray:
+            n = len(values)
+            order = np.argsort(values, kind="mergesort")
+            sorted_vals = values[order]
+            ranks = np.empty(n, dtype=np.float64)
+            i = 0
+            while i < n:
+                j = i
+                while j + 1 < n and sorted_vals[j + 1] == sorted_vals[i]:
+                    j += 1
+                ranks[order[i : j + 1]] = 0.5 * (i + j) + 1.0
+                i = j + 1
+            return ranks
+
+        rng = np.random.default_rng(12345)
+        cases = [
+            np.array([], dtype=np.float64),
+            np.array([42.5], dtype=np.float64),
+            np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float64),
+            np.array([3.0, -1.0, 5.0, 0.0, 2.0], dtype=np.float64),
+            np.array([2.0, 1.0, 2.0, 4.0, 1.0, 1.0, 3.0], dtype=np.float64),
+            np.array([7.0, 7.0, 7.0, 7.0], dtype=np.float64),
+            rng.integers(-5, 6, size=200).astype(np.float64),
+        ]
+        for arr in cases:
+            actual = _average_ranks(arr)
+            expected = _ref_average_ranks(arr)
+            assert np.array_equal(actual, expected)
+            assert actual.dtype == np.float64
+
+    def test_lofo_tied_predictions_deterministic_argmin_fold_and_global(self):
+        # All candidates share identical features so predictions tie within each fold
+        # and across folds with identical training-set means.
+        candidates = [
+            {
+                "candidate_id": "famA_z",
+                "family": "famA",
+                "wetted_area_cm2": 10.0,
+                "porosity": 0.5,
+                "log10_r_h": -0.3,
+                "hotspot_temp_k": 320.0,
+            },
+            {
+                "candidate_id": "famA_a",
+                "family": "famA",
+                "wetted_area_cm2": 10.0,
+                "porosity": 0.5,
+                "log10_r_h": -0.3,
+                "hotspot_temp_k": 325.0,
+            },
+            {
+                "candidate_id": "famA_m",
+                "family": "famA",
+                "wetted_area_cm2": 10.0,
+                "porosity": 0.5,
+                "log10_r_h": -0.3,
+                "hotspot_temp_k": 315.0,
+            },
+            {
+                "candidate_id": "famB_z",
+                "family": "famB",
+                "wetted_area_cm2": 10.0,
+                "porosity": 0.5,
+                "log10_r_h": -0.3,
+                "hotspot_temp_k": 320.0,
+            },
+            {
+                "candidate_id": "famB_b",
+                "family": "famB",
+                "wetted_area_cm2": 10.0,
+                "porosity": 0.5,
+                "log10_r_h": -0.3,
+                "hotspot_temp_k": 315.0,
+            },
+            {
+                "candidate_id": "famB_0",
+                "family": "famB",
+                "wetted_area_cm2": 10.0,
+                "porosity": 0.5,
+                "log10_r_h": -0.3,
+                "hotspot_temp_k": 325.0,
+            },
+        ]
+        report = evaluate_lofo_model(candidates, PRIMARY_FEATURES, alpha=1.0)
+        assert report["per_family_regret"]["famA"]["selected_candidate_id"] == "famA_a"
+        assert report["per_family_regret"]["famB"]["selected_candidate_id"] == "famB_0"
+        # Both folds have identical training mean 320.0, so all 6 predictions tie
+        # at 320.0; global tie-break picks lexicographically smallest candidate_id.
+        assert report["global_top1_selected_id"] == "famA_a"
+
+    @pytest.mark.parametrize(
+        ("mutator", "expected_msg"),
+        [
+            (lambda c: c.pop("porosity"), r"missing required feature 'porosity'"),
+            (
+                lambda c: c.__setitem__("log10_r_h", None),
+                r"missing required feature 'log10_r_h'",
+            ),
+            (
+                lambda c: c.__setitem__("wetted_area_cm2", float("nan")),
+                r"has non-finite value for 'wetted_area_cm2'",
+            ),
+            (
+                lambda c: c.__setitem__("porosity", float("inf")),
+                r"has non-finite value for 'porosity'",
+            ),
+        ],
+    )
+    def test_lofo_rejects_missing_and_non_finite_primary_features(
+        self, mutator, expected_msg
+    ):
+        candidates = _make_synthetic_lofo_dataset(tb_helpful=True, high_tpms_snr=True)
+        mutator(candidates[0])
+        with pytest.raises(ValueError, match=expected_msg):
+            evaluate_lofo_model(candidates, PRIMARY_FEATURES)
+        with pytest.raises(ValueError, match=expected_msg):
+            run_lofo_benchmark(candidates)
+
+    @pytest.mark.parametrize(
+        "mutator",
+        [
+            lambda c: c.pop("tb_stack_grad_mean"),
+            lambda c: c.__setitem__("tb_stack_trans_ratio_mean", None),
+            lambda c: c.__setitem__("tb_stack_trans_ratio_mean", float("nan")),
+            lambda c: c.__setitem__("tb_stack_grad_mean", float("-inf")),
+            lambda c: c.__setitem__("tb_stack_grad_mean", "not-a-float"),
+        ],
+    )
+    def test_run_lofo_benchmark_handles_partial_and_non_finite_topobridge_features(
+        self, mutator
+    ):
+        candidates = _make_synthetic_lofo_dataset(tb_helpful=True, high_tpms_snr=True)
+        mutator(candidates[-1])
+        report = run_lofo_benchmark(candidates, include_standalone_diagnostic=True)
+        assert report["models"]["wetted_area_only"] is not None
+        assert report["models"]["baseline_3f"] is not None
+        assert report["models"]["baseline_3f_plus_tb_stack"] is None
+        assert report["models"]["standalone_topobridge_diagnostic"] is None
+        assert (
+            report["gate_verdict"]["checks"]["multi_slice_features_available"] is False
+        )
+
+    def test_run_lofo_benchmark_full_parity_with_naive_ridge_and_spearman(self):
+        candidates = _make_synthetic_lofo_dataset(tb_helpful=True, high_tpms_snr=True)
+        report = run_lofo_benchmark(
+            candidates,
+            solver_fidelity="navier_stokes_cht",
+            alpha=1.5,
+            include_standalone_diagnostic=True,
+        )
+        y = np.asarray(
+            [float(c["hotspot_temp_k"]) for c in candidates], dtype=np.float64
+        )
+        expected_raw_rho = spearman_rho(
+            [float(c["wetted_area_cm2"]) for c in candidates],
+            y,
+        )
+        assert report["raw_wetted_area_spearman_rho"] == pytest.approx(
+            expected_raw_rho, abs=1e-12
+        )
+
+        model_features = {
+            "wetted_area_only": WETTED_AREA_ONLY_FEATURES,
+            "baseline_3f": PRIMARY_FEATURES,
+            "baseline_3f_plus_tb_stack": COMBINED_FEATURES,
+            "standalone_topobridge_diagnostic": TOPOBRIDGE_STACK_FEATURES,
+        }
+        for model_key, features in model_features.items():
+            model_report = report["models"][model_key]
+            assert model_report is not None
+            actual_preds = np.asarray(
+                [row["predicted_temp_k"] for row in model_report["predictions"]],
+                dtype=np.float64,
+            )
+            ref_preds = self._naive_lofo_predictions(candidates, features, alpha=1.5)
+            np.testing.assert_allclose(actual_preds, ref_preds, atol=1e-12, rtol=1e-12)
+            assert model_report["lofo_mae_k"] == pytest.approx(
+                float(np.mean(np.abs(y - ref_preds))), abs=1e-12
+            )
+            assert model_report["lofo_spearman_rho"] == pytest.approx(
+                spearman_rho(y, ref_preds), abs=1e-12
+            )
 
     @staticmethod
     def _valid_gate_verdict() -> dict[str, Any]:
