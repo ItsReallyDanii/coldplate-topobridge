@@ -36,6 +36,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -65,6 +66,134 @@ class Stage4SliceConfig:
     include_axial_as_scalar: bool = True
 
 
+@dataclass(frozen=True)
+class _Stage4Volume:
+    """Validated in-memory 3D Stage 4 velocity volume and parsed provenance."""
+
+    vel_path: Path
+    input_sha256: str
+    vx_3d: np.ndarray
+    vy_3d: np.ndarray
+    vz_3d: np.ndarray
+    raw_provenance: dict[str, Any]
+
+
+def _load_stage4_volume(velocity_field_path: str, provenance_path: str) -> _Stage4Volume:
+    """Validate paths, hash velocity_field.npz once, load 3D arrays, and parse provenance.json once."""
+    vel_path = Path(velocity_field_path).resolve()
+    prov_path = Path(provenance_path).resolve()
+
+    if not vel_path.exists():
+        raise FileNotFoundError(f"velocity_field.npz not found: {vel_path}")
+    if not prov_path.exists():
+        raise FileNotFoundError(f"provenance.json not found: {prov_path}")
+
+    # --- Hash the raw file once ---
+    input_sha256 = _sha256_file(vel_path)
+
+    # --- Load arrays inside a context manager (read-only, no parent-repo import) ---
+    required_keys = ("vx", "vy", "vz")
+    with np.load(str(vel_path), allow_pickle=False) as data:
+        for k in required_keys:
+            if k not in data:
+                raise ValueError(
+                    f"velocity_field.npz missing key '{k}'. Available: {list(data.keys())}"
+                )
+
+        vx_3d = data["vx"].astype(np.float64)
+        vy_3d = data["vy"].astype(np.float64)
+        vz_3d = data["vz"].astype(np.float64)
+
+    if vx_3d.ndim != 3:
+        raise ValueError(f"Expected 3D arrays in velocity_field.npz, got shape {vx_3d.shape}")
+    if vy_3d.shape != vx_3d.shape or vz_3d.shape != vx_3d.shape:
+        raise ValueError("vx, vy, vz must all have the same shape")
+
+    with open(prov_path, "r", encoding="utf-8") as f:
+        raw_provenance = json.load(f)
+
+    return _Stage4Volume(
+        vel_path=vel_path,
+        input_sha256=input_sha256,
+        vx_3d=vx_3d,
+        vy_3d=vy_3d,
+        vz_3d=vz_3d,
+        raw_provenance=raw_provenance,
+    )
+
+
+def _build_stage4_field_bundle_from_volume(
+    volume: _Stage4Volume,
+    slice_axis: str = "z",
+    slice_index: int | None = None,
+    solid_threshold_fraction: float = _SOLID_DETECTION_FRACTION,
+    include_axial_as_scalar: bool = True,
+) -> FieldBundle:
+    """Slice an already-loaded Stage 4 3D volume in memory into a validated FieldBundle."""
+    nx, ny, nz = volume.vx_3d.shape  # Note: Stage 4 stores as (nx, ny, nz)
+
+    # --- Determine slice ---
+    ax = slice_axis.lower()
+    if ax not in ("x", "y", "z"):
+        raise ValueError(f"slice_axis must be 'x', 'y', or 'z', got '{ax}'")
+
+    if ax == "z":
+        dim_size = nz
+        mid = nz // 2
+        sidx = slice_index if slice_index is not None else mid
+        _check_slice_index(sidx, dim_size, "z")
+        # Slice: take vx[:, :, sidx] → shape (nx, ny) — treat as (ny, nx) for bridge
+        u_2d = volume.vx_3d[:, :, sidx].T.copy()   # (ny, nx)  [transpose so rows=y, cols=x]
+        v_2d = volume.vy_3d[:, :, sidx].T.copy()
+        scalar_2d = volume.vz_3d[:, :, sidx].T.copy() if include_axial_as_scalar else None
+        grid_ny, grid_nx = u_2d.shape
+    elif ax == "y":
+        dim_size = ny
+        mid = ny // 2
+        sidx = slice_index if slice_index is not None else mid
+        _check_slice_index(sidx, dim_size, "y")
+        u_2d = volume.vx_3d[:, sidx, :].T.copy()   # (nz, nx)
+        v_2d = volume.vz_3d[:, sidx, :].T.copy()   # use vz as v in xz-plane
+        scalar_2d = volume.vy_3d[:, sidx, :].T.copy() if include_axial_as_scalar else None
+        grid_ny, grid_nx = u_2d.shape
+    elif ax == "x":
+        dim_size = nx
+        mid = nx // 2
+        sidx = slice_index if slice_index is not None else mid
+        _check_slice_index(sidx, dim_size, "x")
+        u_2d = volume.vy_3d[sidx, :, :].T.copy()   # (nz, ny)
+        v_2d = volume.vz_3d[sidx, :, :].T.copy()
+        scalar_2d = volume.vx_3d[sidx, :, :].T.copy() if include_axial_as_scalar else None
+        grid_ny, grid_nx = u_2d.shape
+
+    # --- Solid detection from velocity threshold ---
+    mag_2d = np.sqrt(u_2d**2 + v_2d**2 + (scalar_2d**2 if scalar_2d is not None else 0))
+    max_mag = mag_2d.max()
+    threshold = solid_threshold_fraction * max_mag if max_mag > 0 else 0.0
+    solid_mask = (mag_2d < threshold).astype(np.uint8)
+
+    # --- Sort out NaN from solid region (Stage 4 uses 0-velocity not NaN) ---
+    # u/v should have no NaN; any NaN means data corruption
+    if np.isnan(u_2d).any() or np.isnan(v_2d).any():
+        raise ValueError(
+            "NaN found in sliced velocity field. Data may be corrupted. "
+            "Stage 4 should use zero-velocity for solid cells, not NaN."
+        )
+
+    # --- Build provenance from parsed stage4 provenance dict ---
+    provenance = _build_stage4_provenance(volume.raw_provenance, grid_nx, grid_ny, ax, sidx)
+
+    return FieldBundle(
+        u=u_2d,
+        v=v_2d,
+        solid_mask=solid_mask,
+        scalar=scalar_2d,
+        provenance=provenance,
+        input_path=str(volume.vel_path),
+        input_sha256=volume.input_sha256,
+    )
+
+
 def load_stage4_field_bundle(config: Stage4SliceConfig) -> FieldBundle:
     """Load a 2D bridge FieldBundle from a Stage 4 velocity_field.npz artifact.
 
@@ -85,114 +214,29 @@ def load_stage4_field_bundle(config: Stage4SliceConfig) -> FieldBundle:
         FileNotFoundError: If velocity_field.npz or provenance.json not found.
         ValueError: On format mismatch or invalid slice index.
     """
-    vel_path = Path(config.velocity_field_path).resolve()
-    prov_path = Path(config.provenance_path).resolve()
-
-    if not vel_path.exists():
-        raise FileNotFoundError(f"velocity_field.npz not found: {vel_path}")
-    if not prov_path.exists():
-        raise FileNotFoundError(f"provenance.json not found: {prov_path}")
-
-    # --- Hash the raw file ---
-    input_sha256 = _sha256_file(vel_path)
-
-    # --- Load arrays (read-only, no parent-repo import) ---
-    data = np.load(str(vel_path), allow_pickle=False)
-    required_keys = ("vx", "vy", "vz")
-    for k in required_keys:
-        if k not in data:
-            raise ValueError(
-                f"velocity_field.npz missing key '{k}'. Available: {list(data.keys())}"
-            )
-
-    vx_3d = data["vx"].astype(np.float64)
-    vy_3d = data["vy"].astype(np.float64)
-    vz_3d = data["vz"].astype(np.float64)
-
-    if vx_3d.ndim != 3:
-        raise ValueError(f"Expected 3D arrays in velocity_field.npz, got shape {vx_3d.shape}")
-    if vy_3d.shape != vx_3d.shape or vz_3d.shape != vx_3d.shape:
-        raise ValueError("vx, vy, vz must all have the same shape")
-
-    nx, ny, nz = vx_3d.shape  # Note: Stage 4 stores as (nx, ny, nz)
-
-    # --- Determine slice ---
-    ax = config.slice_axis.lower()
-    if ax not in ("x", "y", "z"):
-        raise ValueError(f"slice_axis must be 'x', 'y', or 'z', got '{ax}'")
-
-    if ax == "z":
-        dim_size = nz
-        mid = nz // 2
-        sidx = config.slice_index if config.slice_index is not None else mid
-        _check_slice_index(sidx, dim_size, "z")
-        # Slice: take vx[:, :, sidx] → shape (nx, ny) — treat as (ny, nx) for bridge
-        u_2d = vx_3d[:, :, sidx].T   # (ny, nx)  [transpose so rows=y, cols=x]
-        v_2d = vy_3d[:, :, sidx].T
-        scalar_2d = vz_3d[:, :, sidx].T if config.include_axial_as_scalar else None
-        grid_ny, grid_nx = u_2d.shape
-    elif ax == "y":
-        dim_size = ny
-        mid = ny // 2
-        sidx = config.slice_index if config.slice_index is not None else mid
-        _check_slice_index(sidx, dim_size, "y")
-        u_2d = vx_3d[:, sidx, :].T   # (nz, nx)
-        v_2d = vz_3d[:, sidx, :].T   # use vz as v in xz-plane
-        scalar_2d = vy_3d[:, sidx, :].T if config.include_axial_as_scalar else None
-        grid_ny, grid_nx = u_2d.shape
-    elif ax == "x":
-        dim_size = nx
-        mid = nx // 2
-        sidx = config.slice_index if config.slice_index is not None else mid
-        _check_slice_index(sidx, dim_size, "x")
-        u_2d = vy_3d[sidx, :, :].T   # (nz, ny)
-        v_2d = vz_3d[sidx, :, :].T
-        scalar_2d = vx_3d[sidx, :, :].T if config.include_axial_as_scalar else None
-        grid_ny, grid_nx = u_2d.shape
-
-    # --- Solid detection from velocity threshold ---
-    mag_2d = np.sqrt(u_2d**2 + v_2d**2 + (scalar_2d**2 if scalar_2d is not None else 0))
-    max_mag = mag_2d.max()
-    threshold = config.solid_threshold_fraction * max_mag if max_mag > 0 else 0.0
-    solid_mask = (mag_2d < threshold).astype(np.uint8)
-
-    # --- Sort out NaN from solid region (Stage 4 uses 0-velocity not NaN) ---
-    # u/v should have no NaN; any NaN means data corruption
-    if np.isnan(u_2d).any() or np.isnan(v_2d).any():
-        raise ValueError(
-            "NaN found in sliced velocity field. Data may be corrupted. "
-            "Stage 4 should use zero-velocity for solid cells, not NaN."
-        )
-
-    # --- Build provenance from stage4 provenance.json ---
-    provenance = _parse_stage4_provenance(prov_path, grid_nx, grid_ny, ax, sidx)
-
-    return FieldBundle(
-        u=u_2d,
-        v=v_2d,
-        solid_mask=solid_mask,
-        scalar=scalar_2d,
-        provenance=provenance,
-        input_path=str(vel_path),
-        input_sha256=input_sha256,
+    volume = _load_stage4_volume(config.velocity_field_path, config.provenance_path)
+    return _build_stage4_field_bundle_from_volume(
+        volume=volume,
+        slice_axis=config.slice_axis,
+        slice_index=config.slice_index,
+        solid_threshold_fraction=config.solid_threshold_fraction,
+        include_axial_as_scalar=config.include_axial_as_scalar,
     )
 
 
-def _parse_stage4_provenance(
-    prov_path: Path,
+def _build_stage4_provenance(
+    raw: dict[str, Any],
     grid_nx: int,
     grid_ny: int,
     slice_axis: str,
     slice_index: int,
 ) -> FieldProvenance:
-    """Parse coldplate-design-engine Stage 4 provenance.json into a FieldProvenance.
+    """Build a FieldProvenance from an already-parsed Stage 4 provenance dict.
 
     Maps stage4 fields to bridge field contract provenance schema.
     All field name mappings are explicit — no assumptions about semantics.
+    Creates a fresh preprocessing list for every slice.
     """
-    with open(prov_path, "r", encoding="utf-8") as f:
-        raw = json.load(f)
-
     git_sha = raw.get("git_sha")
     timestamp = raw.get("timestamp")
     candidate_id = raw.get("candidate_id", "unknown")
@@ -203,7 +247,7 @@ def _parse_stage4_provenance(
     grid_info = sim.get("grid", {})
     voxel_size_mm = grid_info.get("voxel_size_mm")
 
-    # Provenance preprocessing steps for the slicing operation
+    # Provenance preprocessing steps for the slicing operation (fresh list per slice)
     preprocessing = [
         f"stage4_velocity_field_slice:axis={slice_axis},index={slice_index}",
         "solid_detection:method=velocity_magnitude_threshold",
@@ -223,6 +267,24 @@ def _parse_stage4_provenance(
         grid_dy=voxel_size_mm,
         field_frozen_at=timestamp,
     )
+
+
+def _parse_stage4_provenance(
+    prov_path: Path,
+    grid_nx: int,
+    grid_ny: int,
+    slice_axis: str,
+    slice_index: int,
+) -> FieldProvenance:
+    """Parse coldplate-design-engine Stage 4 provenance.json into a FieldProvenance.
+
+    Maps stage4 fields to bridge field contract provenance schema.
+    All field name mappings are explicit — no assumptions about semantics.
+    """
+    with open(prov_path, "r", encoding="utf-8") as f:
+        raw = json.load(f)
+
+    return _build_stage4_provenance(raw, grid_nx, grid_ny, slice_axis, slice_index)
 
 
 def _sha256_file(path: Path) -> str:
@@ -297,28 +359,18 @@ def load_stage4_field_stack(
     Returns:
         Tuple of (bundles, resolved_slice_indices).
     """
-    vel_path = Path(velocity_field_path).resolve()
-    prov_path = Path(provenance_path).resolve()
-
-    if not vel_path.exists():
-        raise FileNotFoundError(f"velocity_field.npz not found: {vel_path}")
-    if not prov_path.exists():
-        raise FileNotFoundError(f"provenance.json not found: {prov_path}")
-
     ax = slice_axis.lower()
     if ax not in ("x", "y", "z"):
+        vel_path = Path(velocity_field_path).resolve()
+        prov_path = Path(provenance_path).resolve()
+        if not vel_path.exists():
+            raise FileNotFoundError(f"velocity_field.npz not found: {vel_path}")
+        if not prov_path.exists():
+            raise FileNotFoundError(f"provenance.json not found: {prov_path}")
         raise ValueError(f"slice_axis must be 'x', 'y', or 'z', got '{ax}'")
 
-    data = np.load(str(vel_path), allow_pickle=False)
-    for k in ("vx", "vy", "vz"):
-        if k not in data:
-            raise ValueError(
-                f"velocity_field.npz missing key '{k}'. Available: {list(data.keys())}"
-            )
-    shape = data["vx"].shape
-    if len(shape) != 3:
-        raise ValueError(f"Expected 3D arrays in velocity_field.npz, got shape {shape}")
-
+    volume = _load_stage4_volume(velocity_field_path, provenance_path)
+    shape = volume.vx_3d.shape
     dim_size = {"x": shape[0], "y": shape[1], "z": shape[2]}[ax]
     resolved_indices = resolve_axial_slice_indices(
         dim_size=dim_size,
@@ -326,16 +378,15 @@ def load_stage4_field_stack(
         n_slices=n_slices,
     )
 
-    bundles = []
-    for sidx in resolved_indices:
-        cfg = Stage4SliceConfig(
-            velocity_field_path=str(vel_path),
-            provenance_path=str(prov_path),
+    bundles = [
+        _build_stage4_field_bundle_from_volume(
+            volume=volume,
             slice_axis=ax,
             slice_index=sidx,
             solid_threshold_fraction=solid_threshold_fraction,
             include_axial_as_scalar=include_axial_as_scalar,
         )
-        bundles.append(load_stage4_field_bundle(cfg))
+        for sidx in resolved_indices
+    ]
 
     return bundles, resolved_indices
