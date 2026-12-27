@@ -1,20 +1,26 @@
 """Strict Leave-One-Family-Out (LOFO) benchmark harness and promotion gate.
 
-Evaluates the 3-feature physical baseline (`wetted_area_cm2`, `porosity`, `log10_r_h`)
-and `wetted_area_cm2` alone against the 3-feature baseline plus multi-slice TopoBridge
-descriptors (`tb_stack_theta_std_mean`, `tb_stack_grad_mean`,
-`tb_stack_trans_ratio_mean`) under matched regularized Ridge regression and strict
-leave-one-family-out splits.
+Standardizes cross-family Darcy benchmarks on the 3-feature physical baseline
+(`wetted_area_cm2`, `porosity`, `log10_r_h`), supports optional within-family
+physical presets (`log10_d_h_mm`, `log10_pe_wall`), and gates multi-slice
+TopoBridge descriptors (`tb_stack_grad_mean`, `tb_stack_trans_ratio_mean`)
+strictly to 3D `navier_stokes_cht` velocity fields under matched regularized
+Ridge regression and strict leave-one-family-out splits.
+
+`tb_stack_theta_std_mean` is excluded from cross-family ranking because it
+aliases zero-transverse straight channels with unidirectional serpentine bends
+on Darcy/surrogate velocity fields.
 
 CLAIM TIER: IMPLEMENTED.
 NOT_PROVEN:
-  - Surrogate-field gains do NOT satisfy the Navier-Stokes CHT promotion gate.
+  - Darcy-Weisbach or surrogate-field results do NOT validate 3D Navier-Stokes CHT.
   - Bridge descriptors are NOT vortex charges or winding numbers.
 """
 
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -23,8 +29,29 @@ import numpy as np
 
 PRIMARY_FEATURES: tuple[str, ...] = ("wetted_area_cm2", "porosity", "log10_r_h")
 WETTED_AREA_ONLY_FEATURES: tuple[str, ...] = ("wetted_area_cm2",)
+BASELINE_3F_PLUS_D_H_FEATURES: tuple[str, ...] = (*PRIMARY_FEATURES, "log10_d_h_mm")
+BASELINE_3F_PLUS_PE_WALL_FEATURES: tuple[str, ...] = (
+    *PRIMARY_FEATURES,
+    "log10_pe_wall",
+)
+WITHIN_FAMILY_FEATURE_PRESETS: dict[str, tuple[str, ...]] = {
+    "baseline_3f": PRIMARY_FEATURES,
+    "baseline_3f_plus_log10_d_h_mm": BASELINE_3F_PLUS_D_H_FEATURES,
+    "baseline_3f_plus_log10_pe_wall": BASELINE_3F_PLUS_PE_WALL_FEATURES,
+}
+_PRESET_ALIASES: dict[str, str] = {
+    "baseline_3f": "baseline_3f",
+    "primary_physical": "baseline_3f",
+    "baseline_3f_plus_log10_d_h_mm": "baseline_3f_plus_log10_d_h_mm",
+    "baseline_3f+log10_d_h_mm": "baseline_3f_plus_log10_d_h_mm",
+    "log10_d_h_mm": "baseline_3f_plus_log10_d_h_mm",
+    "baseline_3f_plus_log10_pe_wall": "baseline_3f_plus_log10_pe_wall",
+    "baseline_3f+log10_pe_wall": "baseline_3f_plus_log10_pe_wall",
+    "log10_pe_wall": "baseline_3f_plus_log10_pe_wall",
+}
+
+ALIASING_FLOW_ANGLE_FEATURE = "tb_stack_theta_std_mean"
 TOPOBRIDGE_STACK_FEATURES: tuple[str, ...] = (
-    "tb_stack_theta_std_mean",
     "tb_stack_grad_mean",
     "tb_stack_trans_ratio_mean",
 )
@@ -34,6 +61,64 @@ REQUIRED_SOLVER_FIDELITY = "navier_stokes_cht"
 TPMS_SNR_THRESHOLD = 1.0
 _REGRESSION_TOLERANCE_K = 1e-12
 _DEFAULT_TPMS_FAMILY_TOKENS = ("diamond", "gyroid", "primitive", "tpms")
+
+
+def resolve_feature_preset(preset: str) -> tuple[str, tuple[str, ...]]:
+    """Resolve a within-family physical feature preset to `(canonical_name, features)`.
+
+    Preserves `PRIMARY_FEATURES` (`baseline_3f`) unchanged as the 3-feature baseline.
+    """
+    if not isinstance(preset, str):
+        raise ValueError(
+            f"Unknown feature preset {preset!r}. Expected one of: "
+            f"{sorted(WITHIN_FAMILY_FEATURE_PRESETS.keys())}"
+        )
+    key = preset.strip().lower()
+    canonical = _PRESET_ALIASES.get(key)
+    if canonical is None:
+        raise ValueError(
+            f"Unknown feature preset {preset!r}. Expected one of: "
+            f"{sorted(WITHIN_FAMILY_FEATURE_PRESETS.keys())}"
+        )
+    return canonical, WITHIN_FAMILY_FEATURE_PRESETS[canonical]
+
+
+def should_encode_topobridge_stack(solver_fidelity: str | None) -> bool:
+    """Return True iff `solver_fidelity` is strictly `'navier_stokes_cht'`.
+
+    Skips multi-slice TopoBridge stack encoding overhead on Darcy/surrogate runs.
+    """
+    return isinstance(solver_fidelity, str) and (
+        solver_fidelity == REQUIRED_SOLVER_FIDELITY
+    )
+
+
+def check_theta_std_diagnostic_warnings(
+    requested_features: Sequence[str],
+    *,
+    solver_fidelity: str | None = None,
+    emit_warning: bool = True,
+) -> list[str]:
+    """Return (and optionally emit) warnings if `tb_stack_theta_std_mean` is requested
+    on Darcy or surrogate velocity fields.
+    """
+    if ALIASING_FLOW_ANGLE_FEATURE not in requested_features:
+        return []
+    if should_encode_topobridge_stack(solver_fidelity):
+        return []
+    fidelity_label = solver_fidelity if solver_fidelity is not None else "unspecified"
+    msg = (
+        f"Diagnostic warning: '{ALIASING_FLOW_ANGLE_FEATURE}' was requested with "
+        f"solver_fidelity='{fidelity_label}'. On Darcy or surrogate velocity fields, "
+        f"'{ALIASING_FLOW_ANGLE_FEATURE}' aliases zero-transverse straight channels "
+        "with unidirectional serpentine bends and degrades cross-family ranking. "
+        f"Use 'baseline_3f' ({list(PRIMARY_FEATURES)}) on Darcy benchmarks and "
+        f"reserve flow-angle descriptors for '{REQUIRED_SOLVER_FIDELITY}' velocity "
+        "fields."
+    )
+    if emit_warning:
+        warnings.warn(msg, UserWarning, stacklevel=3)
+    return [msg]
 
 
 def _average_ranks(values: np.ndarray) -> np.ndarray:
@@ -321,8 +406,14 @@ def _evaluate_lofo_precomputed(
     feature_names: Sequence[str],
     *,
     alpha: float = 1.0,
+    solver_fidelity: str | None = None,
 ) -> dict[str, Any]:
     """Evaluate a precomputed feature matrix under strict LOFO Ridge regression."""
+    diagnostic_warnings = check_theta_std_diagnostic_warnings(
+        feature_names,
+        solver_fidelity=solver_fidelity,
+        emit_warning=True,
+    )
     families = prepared.families
     unique_families = prepared.unique_families
     family_indices = prepared.family_indices
@@ -452,6 +543,7 @@ def _evaluate_lofo_precomputed(
         "global_top1_regret_k": float(global_top1_regret_k),
         "per_family_regret": per_family_regret,
         "predictions": predictions,
+        "diagnostic_warnings": diagnostic_warnings,
     }
 
 
@@ -463,6 +555,7 @@ def evaluate_lofo_model(
     family_key: str = "family",
     id_key: str = "candidate_id",
     alpha: float = 1.0,
+    solver_fidelity: str | None = None,
 ) -> dict[str, Any]:
     """Evaluate a feature set under strict Leave-One-Family-Out Ridge regression.
 
@@ -481,6 +574,7 @@ def evaluate_lofo_model(
         prepared.X_required,
         feature_names,
         alpha=alpha,
+        solver_fidelity=solver_fidelity,
     )
 
 
@@ -598,7 +692,14 @@ def _build_promotion_verdict(
 
     if not multi_slice_features_available:
         failed_reasons = [
-            f"Check '{name}' failed." for name, passed in checks.items() if not passed
+            (
+                f"Solver fidelity '{solver_fidelity}' does not satisfy required "
+                f"'{REQUIRED_SOLVER_FIDELITY}' promotion gate."
+                if name == "solver_fidelity_is_navier_stokes_cht"
+                else f"Check '{name}' failed."
+            )
+            for name, passed in checks.items()
+            if not passed
         ]
     else:
         failed_reasons = []
@@ -699,7 +800,7 @@ def evaluate_promotion_gate(
       7. 0.0 K worst-family regression vs wetted_area_only
       8. TPMS slice-to-slice SNR > 1.0 after axial averaging
     """
-    fidelity_ok = solver_fidelity == REQUIRED_SOLVER_FIDELITY
+    fidelity_ok = should_encode_topobridge_stack(solver_fidelity)
 
     snr_theta = None
     snr_grad = None
@@ -770,13 +871,36 @@ def run_lofo_benchmark(
     id_key: str = "candidate_id",
     tpms_slice_snr: dict[str, Any] | None = None,
     include_standalone_diagnostic: bool = False,
+    within_family_presets: Sequence[str] | None = None,
+    requested_features: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Run the full LOFO benchmark harness and emit a machine-readable gate verdict.
 
-    Runs cleanly when candidates contain only the primary geometric/hydraulic
-    features (`wetted_area_cm2`, `porosity`, `log10_r_h`), reproducing the
-    baseline LOFO report with secondary TopoBridge disabled.
+    Uses `baseline_3f` (`wetted_area_cm2`, `porosity`, `log10_r_h`) as the default
+    cross-family selector across Darcy benchmarks, with zero dependency on
+    TopoBridge slice outputs. Optional within-family Darcy presets
+    (`baseline_3f_plus_log10_d_h_mm`, `baseline_3f_plus_log10_pe_wall`) can be
+    evaluated without altering `PRIMARY_FEATURES`.
     """
+    diagnostic_warnings: list[str] = []
+    if requested_features is not None:
+        diagnostic_warnings.extend(
+            check_theta_std_diagnostic_warnings(
+                requested_features,
+                solver_fidelity=solver_fidelity,
+                emit_warning=True,
+            )
+        )
+    elif not should_encode_topobridge_stack(solver_fidelity) and any(
+        ALIASING_FLOW_ANGLE_FEATURE in c for c in candidates
+    ):
+        diagnostic_warnings.append(
+            f"Diagnostic warning: '{ALIASING_FLOW_ANGLE_FEATURE}' is present in "
+            f"candidates under solver_fidelity='{solver_fidelity}' and is excluded "
+            f"from cross-family ranking (COMBINED_FEATURES={list(COMBINED_FEATURES)}) "
+            "due to straight-channel/serpentine flow-angle aliasing."
+        )
+
     prepared = _prepare_lofo_dataset(
         candidates,
         PRIMARY_FEATURES,
@@ -792,13 +916,49 @@ def run_lofo_benchmark(
         prepared.X_required[:, :1],
         WETTED_AREA_ONLY_FEATURES,
         alpha=alpha,
+        solver_fidelity=solver_fidelity,
     )
     baseline_3f_report = _evaluate_lofo_precomputed(
         prepared,
         prepared.X_required,
         PRIMARY_FEATURES,
         alpha=alpha,
+        solver_fidelity=solver_fidelity,
     )
+
+    within_family_reports: dict[str, dict[str, Any]] = {}
+    if within_family_presets is not None:
+        presets_to_run = [resolve_feature_preset(p) for p in within_family_presets]
+    else:
+        presets_to_run = [
+            (name, feats)
+            for name, feats in WITHIN_FAMILY_FEATURE_PRESETS.items()
+            if name != "baseline_3f" and has_all_features(candidates, feats)
+        ]
+
+    for preset_name, preset_features in presets_to_run:
+        if preset_name == "baseline_3f":
+            preset_report = dict(baseline_3f_report)
+        else:
+            preset_report = evaluate_lofo_model(
+                candidates,
+                preset_features,
+                target_key=target_key,
+                family_key=family_key,
+                id_key=id_key,
+                alpha=alpha,
+                solver_fidelity=solver_fidelity,
+            )
+        worst_reg, per_family_delta = _compute_worst_family_regression(
+            baseline_3f_report, preset_report
+        )
+        preset_report["preset_name"] = preset_name
+        preset_report["worst_family_regression_vs_baseline_3f_k"] = worst_reg
+        preset_report["per_family_delta_vs_baseline_3f_k"] = per_family_delta
+        preset_report["lofo_mae_delta_vs_baseline_3f_k"] = float(
+            preset_report["lofo_mae_k"] - baseline_3f_report["lofo_mae_k"]
+        )
+        within_family_reports[preset_name] = preset_report
 
     combined_report: dict[str, Any] | None = None
     standalone_diagnostic: dict[str, Any] | None = None
@@ -809,6 +969,7 @@ def run_lofo_benchmark(
             X_combined,
             COMBINED_FEATURES,
             alpha=alpha,
+            solver_fidelity=solver_fidelity,
         )
         if include_standalone_diagnostic:
             standalone_diagnostic = _evaluate_lofo_precomputed(
@@ -816,6 +977,7 @@ def run_lofo_benchmark(
                 prepared.X_optional,
                 TOPOBRIDGE_STACK_FEATURES,
                 alpha=alpha,
+                solver_fidelity=solver_fidelity,
             )
             standalone_diagnostic["blocked_for_selection"] = True
             standalone_diagnostic["NOTE"] = (
@@ -846,6 +1008,11 @@ def run_lofo_benchmark(
         "schema_version": "1.0.0",
         "benchmark_schema_id": "topobridge_lofo_promotion_benchmark",
         "solver_fidelity": solver_fidelity,
+        "default_selector": "baseline_3f",
+        "default_features": list(PRIMARY_FEATURES),
+        "topobridge_stack_encoding_skipped": not should_encode_topobridge_stack(
+            solver_fidelity
+        ),
         "regularization_alpha": float(alpha),
         "n_candidates": len(candidates),
         "raw_wetted_area_spearman_rho": raw_wetted_area_rho,
@@ -855,12 +1022,14 @@ def run_lofo_benchmark(
             "baseline_3f_plus_tb_stack": combined_report,
             "standalone_topobridge_diagnostic": standalone_diagnostic,
         },
+        "within_family_presets": within_family_reports,
+        "diagnostic_warnings": diagnostic_warnings,
         "gate_verdict": gate_verdict,
         "claim_tier": "IMPLEMENTED",
         "NOT_PROVEN": [
             (
-                "Any surrogate-field improvement does not validate "
-                "Navier-Stokes CHT performance"
+                "Darcy-Weisbach or surrogate-field benchmark results do not "
+                "validate 3D Navier-Stokes CHT performance"
             ),
             (
                 "Bridge descriptors are not vortex charges, winding numbers, "

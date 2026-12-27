@@ -351,6 +351,12 @@ def cmd_benchmark(args) -> int:
                 "with 'candidates'."
             )
 
+        within_family_presets = (
+            [p.strip() for p in args.within_family_presets.split(",") if p.strip()]
+            if args.within_family_presets
+            else None
+        )
+
         report = run_lofo_benchmark(
             candidates,
             solver_fidelity=solver_fidelity,
@@ -359,6 +365,7 @@ def cmd_benchmark(args) -> int:
             family_key=args.family_key,
             tpms_slice_snr=tpms_snr,
             include_standalone_diagnostic=args.include_standalone_diagnostic,
+            within_family_presets=within_family_presets,
         )
     except (OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
         print(f"ESCALATE: LOFO benchmark failed: {e}", file=sys.stderr)
@@ -425,8 +432,10 @@ def cmd_select(args) -> int:
             gate_artifact=gate_artifact,
             enable_secondary_topobridge=args.enable_secondary_topobridge,
             feature_mode=args.feature_mode,
+            feature_preset=args.feature_preset,
             requested_features=requested_features,
             training_candidates=training_candidates,
+            solver_fidelity=args.solver_fidelity,
             alpha=args.alpha,
         )
     except (StandaloneTopoBridgeBlockedError, SingleSliceRankingBlockedError) as e:
@@ -624,6 +633,15 @@ def make_parser() -> argparse.ArgumentParser:
         default=False,
         dest="include_standalone_diagnostic",
     )
+    bm_p.add_argument(
+        "--within-family-presets",
+        default=None,
+        dest="within_family_presets",
+        help=(
+            "Optional comma-separated within-family physical presets "
+            "(e.g., baseline_3f_plus_log10_d_h_mm,baseline_3f_plus_log10_pe_wall)"
+        ),
+    )
 
     # select subcommand
     sel_p = sub.add_parser(
@@ -655,6 +673,22 @@ def make_parser() -> argparse.ArgumentParser:
     )
     sel_p.add_argument(
         "--feature-mode", default="primary_physical", dest="feature_mode"
+    )
+    sel_p.add_argument(
+        "--feature-preset",
+        default="baseline_3f",
+        dest="feature_preset",
+        help=(
+            "Physical feature preset for ranking (default: baseline_3f; optional "
+            "within-family presets: baseline_3f_plus_log10_d_h_mm, "
+            "baseline_3f_plus_log10_pe_wall)"
+        ),
+    )
+    sel_p.add_argument(
+        "--solver-fidelity",
+        default=None,
+        dest="solver_fidelity",
+        help="Optional solver fidelity label (e.g., turbulent_dw, navier_stokes_cht)",
     )
     sel_p.add_argument(
         "--features",

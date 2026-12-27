@@ -30,17 +30,23 @@ from topobridge.encode.field_to_signature import (
     field_to_signatures,
 )
 from topobridge.ranking import (
+    ALIASING_FLOW_ANGLE_FEATURE,
+    BASELINE_3F_PLUS_D_H_FEATURES,
+    BASELINE_3F_PLUS_PE_WALL_FEATURES,
     COMBINED_FEATURES,
     PRIMARY_FEATURES,
     TOPOBRIDGE_STACK_FEATURES,
     WETTED_AREA_ONLY_FEATURES,
+    WITHIN_FAMILY_FEATURE_PRESETS,
     SingleSliceRankingBlockedError,
     StandaloneTopoBridgeBlockedError,
     evaluate_lofo_model,
     evaluate_promotion_gate,
     fit_predict_ridge,
+    resolve_feature_preset,
     run_lofo_benchmark,
     select_candidates,
+    should_encode_topobridge_stack,
     spearman_rho,
     verify_gate_artifact,
 )
@@ -1265,10 +1271,10 @@ class TestLOFOBenchmarkAndPromotionGate:
         "mutator",
         [
             lambda c: c.pop("tb_stack_grad_mean"),
-            lambda c: c.__setitem__("tb_stack_theta_std_mean", None),
+            lambda c: c.__setitem__("tb_stack_trans_ratio_mean", None),
             lambda c: c.__setitem__("tb_stack_trans_ratio_mean", float("nan")),
             lambda c: c.__setitem__("tb_stack_grad_mean", float("-inf")),
-            lambda c: c.__setitem__("tb_stack_theta_std_mean", "not-a-float"),
+            lambda c: c.__setitem__("tb_stack_grad_mean", "not-a-float"),
         ],
     )
     def test_run_lofo_benchmark_handles_partial_and_non_finite_topobridge_features(
@@ -1663,3 +1669,610 @@ class TestCLISubcommands:
             )
             assert r_bare.returncode == 1
             assert "Non-standard JSON constant" in r_bare.stderr
+
+
+def _make_turbulent_dw_17_dataset() -> list[dict[str, Any]]:
+    """Deterministic 17-candidate turbulent_dw Darcy benchmark across 5 families.
+
+    Models the core Experiment C aliasing structure:
+      - `straight_channel` (including optimal `straight_ch_20_d50`) has zero
+        transverse flow (`tb_stack_theta_std_mean == 0.0`).
+      - `serpentine` (worst thermal family) has unidirectional lateral flow in
+        bends (`tb_stack_theta_std_mean ~ 0.0002`), aliasing with straight
+        channels when `tb_stack_theta_std_mean` is included in cross-family Ridge.
+      - `log10_d_h_mm` and `log10_pe_wall` capture within-family convective
+        scaling that improves LOFO MAE with 0.00 K worst-family regression.
+    """
+    specs = [
+        # (id, family, is_tpms, area, por, log_rh, d_h, pe_wall,
+        #  theta_std, grad, trans)
+        (
+            "straight_ch_20_d50",
+            "straight_channel",
+            False,
+            34.0,
+            0.55,
+            -0.58,
+            -0.35,
+            3.15,
+            0.0,
+            0.0,
+            1e-8,
+        ),
+        (
+            "straight_ch_16_d50",
+            "straight_channel",
+            False,
+            27.0,
+            0.44,
+            -0.40,
+            0.15,
+            2.55,
+            0.0,
+            0.0,
+            1e-8,
+        ),
+        (
+            "straight_ch_12_d50",
+            "straight_channel",
+            False,
+            22.0,
+            0.52,
+            -0.22,
+            -0.15,
+            2.85,
+            0.0,
+            0.0,
+            1e-8,
+        ),
+        (
+            "straight_ch_08_d50",
+            "straight_channel",
+            False,
+            18.0,
+            0.38,
+            -0.05,
+            0.35,
+            2.25,
+            0.0,
+            0.0,
+            1e-8,
+        ),
+        (
+            "serpentine_01",
+            "serpentine",
+            False,
+            16.0,
+            0.42,
+            0.12,
+            0.30,
+            2.30,
+            0.00015,
+            0.02,
+            0.002,
+        ),
+        (
+            "serpentine_02",
+            "serpentine",
+            False,
+            14.0,
+            0.32,
+            0.24,
+            0.45,
+            2.10,
+            0.00028,
+            0.02,
+            0.002,
+        ),
+        (
+            "serpentine_03",
+            "serpentine",
+            False,
+            12.0,
+            0.36,
+            0.36,
+            0.60,
+            1.90,
+            0.00045,
+            0.02,
+            0.002,
+        ),
+        (
+            "pin_fin_01",
+            "pin_fin",
+            False,
+            25.0,
+            0.58,
+            -0.34,
+            -0.30,
+            3.10,
+            0.90,
+            0.40,
+            0.14,
+        ),
+        (
+            "pin_fin_02",
+            "pin_fin",
+            False,
+            21.5,
+            0.43,
+            -0.19,
+            0.20,
+            2.50,
+            0.85,
+            0.36,
+            0.12,
+        ),
+        (
+            "pin_fin_03",
+            "pin_fin",
+            False,
+            18.0,
+            0.50,
+            -0.04,
+            0.05,
+            2.65,
+            0.80,
+            0.32,
+            0.10,
+        ),
+        (
+            "diamond_01",
+            "diamond_tpms",
+            True,
+            26.0,
+            0.52,
+            -0.38,
+            -0.25,
+            3.05,
+            1.35,
+            0.72,
+            0.28,
+        ),
+        (
+            "diamond_02",
+            "diamond_tpms",
+            True,
+            22.5,
+            0.57,
+            -0.23,
+            0.25,
+            2.45,
+            1.28,
+            0.66,
+            0.25,
+        ),
+        (
+            "diamond_03",
+            "diamond_tpms",
+            True,
+            19.5,
+            0.41,
+            -0.08,
+            -0.05,
+            2.75,
+            1.20,
+            0.60,
+            0.22,
+        ),
+        (
+            "diamond_04",
+            "diamond_tpms",
+            True,
+            16.5,
+            0.48,
+            0.07,
+            0.40,
+            2.15,
+            1.12,
+            0.54,
+            0.19,
+        ),
+        (
+            "gyroid_01",
+            "gyroid_tpms",
+            True,
+            25.0,
+            0.49,
+            -0.32,
+            -0.20,
+            3.00,
+            1.42,
+            0.76,
+            0.30,
+        ),
+        (
+            "gyroid_02",
+            "gyroid_tpms",
+            True,
+            21.5,
+            0.55,
+            -0.17,
+            0.22,
+            2.48,
+            1.34,
+            0.69,
+            0.26,
+        ),
+        (
+            "gyroid_03",
+            "gyroid_tpms",
+            True,
+            18.0,
+            0.40,
+            -0.02,
+            0.10,
+            2.60,
+            1.26,
+            0.62,
+            0.23,
+        ),
+    ]
+    rows: list[dict[str, Any]] = []
+    for (
+        cid,
+        fam,
+        is_tpms,
+        area,
+        por,
+        log_rh,
+        d_h,
+        pe_wall,
+        theta_std,
+        grad,
+        trans,
+    ) in specs:
+        # True thermal physics driven by physical/hydraulic descriptors;
+        # serpentine has a strong thermal penalty despite near-zero theta_std.
+        fam_penalty = 14.0 if fam == "serpentine" else 0.0
+        hotspot_temp = (
+            122.0
+            - 1.80 * area
+            - 4.0 * por
+            + 4.0 * log_rh
+            + 10.0 * d_h
+            - 8.0 * pe_wall
+            + fam_penalty
+        )
+        rows.append(
+            {
+                "candidate_id": cid,
+                "family": fam,
+                "is_tpms": is_tpms,
+                "wetted_area_cm2": area,
+                "porosity": por,
+                "log10_r_h": log_rh,
+                "log10_d_h_mm": d_h,
+                "log10_pe_wall": pe_wall,
+                "tb_stack_theta_std_mean": theta_std,
+                "tb_stack_grad_mean": grad,
+                "tb_stack_trans_ratio_mean": trans,
+                "hotspot_temp_k": float(hotspot_temp),
+            }
+        )
+    return rows
+
+
+class TestBaseline3fDarcyAdoptionAndNSCHTGate:
+    def test_combined_and_stack_features_exclude_tb_stack_theta_std_mean(self):
+        assert PRIMARY_FEATURES == ("wetted_area_cm2", "porosity", "log10_r_h")
+        assert ALIASING_FLOW_ANGLE_FEATURE == "tb_stack_theta_std_mean"
+        assert ALIASING_FLOW_ANGLE_FEATURE not in TOPOBRIDGE_STACK_FEATURES
+        assert ALIASING_FLOW_ANGLE_FEATURE not in COMBINED_FEATURES
+        assert (*PRIMARY_FEATURES, "log10_d_h_mm") == BASELINE_3F_PLUS_D_H_FEATURES
+        assert (*PRIMARY_FEATURES, "log10_pe_wall") == BASELINE_3F_PLUS_PE_WALL_FEATURES
+        assert set(WITHIN_FAMILY_FEATURE_PRESETS.keys()) == {
+            "baseline_3f",
+            "baseline_3f_plus_log10_d_h_mm",
+            "baseline_3f_plus_log10_pe_wall",
+        }
+        assert resolve_feature_preset("log10_d_h_mm") == (
+            "baseline_3f_plus_log10_d_h_mm",
+            BASELINE_3F_PLUS_D_H_FEATURES,
+        )
+        assert resolve_feature_preset("baseline_3f+log10_pe_wall") == (
+            "baseline_3f_plus_log10_pe_wall",
+            BASELINE_3F_PLUS_PE_WALL_FEATURES,
+        )
+        with pytest.raises(ValueError, match="Unknown feature preset"):
+            resolve_feature_preset("nonexistent_preset")
+
+    def test_turbulent_dw_17_candidate_benchmark_uses_baseline_3f_with_zero_regret(
+        self,
+    ):
+        candidates = _make_turbulent_dw_17_dataset()
+        assert len(candidates) == 17
+
+        report = run_lofo_benchmark(candidates, solver_fidelity="turbulent_dw")
+        b3f = report["models"]["baseline_3f"]
+        gv = report["gate_verdict"]
+
+        assert report["default_selector"] == "baseline_3f"
+        assert report["default_features"] == list(PRIMARY_FEATURES)
+        assert report["topobridge_stack_encoding_skipped"] is True
+        assert b3f["global_top1_regret_k"] == pytest.approx(0.0)
+        assert b3f["global_top1_selected_id"] == "straight_ch_20_d50"
+        assert b3f["lofo_spearman_rho"] >= 0.71
+        assert gv["verdict"] == "FAIL"
+        assert gv["promotion_status"] == "PROMOTION_BLOCKED"
+        assert gv["secondary_ranking_enabled"] is False
+        assert any(
+            "tb_stack_theta_std_mean" in w for w in report["diagnostic_warnings"]
+        )
+
+    @pytest.mark.parametrize("alpha", [0.01, 0.1, 1.0, 10.0, 100.0])
+    def test_removing_theta_std_avoids_straight_channel_aliasing_across_alphas(
+        self, alpha
+    ):
+        candidates = _make_turbulent_dw_17_dataset()
+        b3f = evaluate_lofo_model(
+            candidates,
+            PRIMARY_FEATURES,
+            alpha=alpha,
+            solver_fidelity="turbulent_dw",
+        )
+        with pytest.warns(UserWarning, match="tb_stack_theta_std_mean"):
+            with_theta = evaluate_lofo_model(
+                candidates,
+                (*PRIMARY_FEATURES, ALIASING_FLOW_ANGLE_FEATURE),
+                alpha=alpha,
+                solver_fidelity="turbulent_dw",
+            )
+        assert b3f["global_top1_regret_k"] == pytest.approx(0.0)
+        assert b3f["global_top1_selected_id"] == "straight_ch_20_d50"
+        # Adding tb_stack_theta_std_mean biases held-out straight_channel
+        # predictions upward (warmer) by aliasing them with serpentine bends.
+        b3f_sc_bias = float(
+            np.mean(
+                [
+                    p["predicted_temp_k"] - p["actual_temp_k"]
+                    for p in b3f["predictions"]
+                    if p["family"] == "straight_channel"
+                ]
+            )
+        )
+        theta_sc_bias = float(
+            np.mean(
+                [
+                    p["predicted_temp_k"] - p["actual_temp_k"]
+                    for p in with_theta["predictions"]
+                    if p["family"] == "straight_channel"
+                ]
+            )
+        )
+        assert theta_sc_bias > b3f_sc_bias
+
+    def test_within_family_presets_pass_with_zero_regret_and_zero_regression(self):
+        candidates = _make_turbulent_dw_17_dataset()
+        report = run_lofo_benchmark(
+            candidates,
+            solver_fidelity="turbulent_dw",
+            within_family_presets=(
+                "baseline_3f_plus_log10_d_h_mm",
+                "baseline_3f_plus_log10_pe_wall",
+            ),
+        )
+        b3f = report["models"]["baseline_3f"]
+        wf = report["within_family_presets"]
+
+        assert PRIMARY_FEATURES == ("wetted_area_cm2", "porosity", "log10_r_h")
+        for preset_name in (
+            "baseline_3f_plus_log10_d_h_mm",
+            "baseline_3f_plus_log10_pe_wall",
+        ):
+            rep = wf[preset_name]
+            assert rep["global_top1_regret_k"] == pytest.approx(0.0)
+            assert rep["worst_family_regression_vs_baseline_3f_k"] == pytest.approx(0.0)
+            assert rep["lofo_mae_k"] < b3f["lofo_mae_k"]
+
+        # select_candidates supports within-family presets without changing baseline_3f
+        train = [c for c in candidates if c["family"] != "straight_channel"]
+        test = [c for c in candidates if c["family"] == "straight_channel"]
+        for preset_name, expected_feats in (
+            ("baseline_3f_plus_log10_d_h_mm", BASELINE_3F_PLUS_D_H_FEATURES),
+            ("baseline_3f_plus_log10_pe_wall", BASELINE_3F_PLUS_PE_WALL_FEATURES),
+        ):
+            sel = select_candidates(
+                test,
+                training_candidates=train,
+                feature_preset=preset_name,
+                solver_fidelity="turbulent_dw",
+            )
+            assert sel["default_selector"] == "baseline_3f"
+            assert sel["primary_features_used"] == list(PRIMARY_FEATURES)
+            assert sel["feature_preset_used"] == preset_name
+            assert sel["within_family_preset_applied"] is True
+            assert sel["within_family_features_used"] == list(expected_feats)
+            assert sel["selected_top_candidate_id"] == "straight_ch_20_d50"
+            assert sel["topobridge_stack_encoding_skipped"] is True
+            assert sel["secondary_topobridge_applied"] is False
+
+    @pytest.mark.parametrize(
+        "bad_fidelity",
+        [
+            "turbulent_dw",
+            "darcy",
+            "darcy_surrogate",
+            "surrogate",
+            "EXPLORATORY_DARCY",
+            "Navier_Stokes_CHT",
+            "",
+            None,
+        ],
+    )
+    def test_strict_navier_stokes_cht_gate_rejects_non_cht_fidelities(
+        self, bad_fidelity
+    ):
+        assert should_encode_topobridge_stack(bad_fidelity) is False
+        assert should_encode_topobridge_stack("navier_stokes_cht") is True
+
+        candidates = _make_synthetic_lofo_dataset(tb_helpful=True, high_tpms_snr=True)
+        ns_report = run_lofo_benchmark(candidates, solver_fidelity="navier_stokes_cht")
+        assert ns_report["gate_verdict"]["verdict"] == "PASS"
+
+        # evaluate_promotion_gate rejects non-CHT fidelity even with passing metrics
+        gv_blocked = evaluate_promotion_gate(
+            solver_fidelity=bad_fidelity,  # type: ignore[arg-type]
+            wetted_area_report=ns_report["models"]["wetted_area_only"],
+            baseline_3f_report=ns_report["models"]["baseline_3f"],
+            combined_report=ns_report["models"]["baseline_3f_plus_tb_stack"],
+            tpms_slice_snr={"theta_std_snr": 2.5, "grad_mean_snr": 2.5},
+        )
+        assert gv_blocked["verdict"] == "FAIL"
+        assert gv_blocked["promotion_status"] == "PROMOTION_BLOCKED"
+        assert gv_blocked["secondary_ranking_enabled"] is False
+        assert gv_blocked["checks"]["solver_fidelity_is_navier_stokes_cht"] is False
+
+        # select_candidates rejects non-CHT solver_fidelity even with a passing artifact
+        if bad_fidelity is not None:
+            sel = select_candidates(
+                candidates[:4],
+                training_candidates=candidates[4:],
+                gate_artifact=ns_report,
+                enable_secondary_topobridge=True,
+                solver_fidelity=bad_fidelity,
+            )
+            assert sel["secondary_topobridge_applied"] is False
+            assert sel["topobridge_stack_encoding_skipped"] is True
+            assert any(
+                "navier_stokes_cht" in r for r in sel["secondary_disabled_reasons"]
+            )
+
+    def test_verify_gate_artifact_rejects_outer_vs_inner_solver_fidelity_mismatch(
+        self,
+    ):
+        candidates = _make_synthetic_lofo_dataset(tb_helpful=True, high_tpms_snr=True)
+        ns_report = run_lofo_benchmark(candidates, solver_fidelity="navier_stokes_cht")
+        tampered = dict(ns_report)
+        tampered["solver_fidelity"] = "turbulent_dw"
+
+        ok, reasons = verify_gate_artifact(tampered)
+        assert ok is False
+        assert any("top-level solver_fidelity" in r for r in reasons)
+
+    def test_diagnostic_warnings_for_theta_std_on_darcy_and_surrogate_fields(self):
+        candidates = _make_turbulent_dw_17_dataset()
+        requested = [*PRIMARY_FEATURES, ALIASING_FLOW_ANGLE_FEATURE]
+
+        # 1. select_candidates emits UserWarning and records diagnostic_warnings
+        with pytest.warns(UserWarning, match="tb_stack_theta_std_mean"):
+            sel = select_candidates(
+                candidates[:4],
+                training_candidates=candidates[4:],
+                requested_features=requested,
+                solver_fidelity="turbulent_dw",
+            )
+        assert len(sel["diagnostic_warnings"]) == 1
+        assert "turbulent_dw" in sel["diagnostic_warnings"][0]
+
+        # 2. run_lofo_benchmark emits UserWarning when explicitly requested on surrogate
+        with pytest.warns(UserWarning, match="tb_stack_theta_std_mean"):
+            report = run_lofo_benchmark(
+                candidates,
+                solver_fidelity="surrogate",
+                requested_features=requested,
+            )
+        assert len(report["diagnostic_warnings"]) == 1
+        assert "surrogate" in report["diagnostic_warnings"][0]
+
+        # 3. No Darcy/surrogate warning when solver_fidelity is navier_stokes_cht
+        sel_cht = select_candidates(
+            candidates[:4],
+            training_candidates=candidates[4:],
+            requested_features=requested,
+            solver_fidelity="navier_stokes_cht",
+        )
+        assert sel_cht["diagnostic_warnings"] == []
+
+        # 4. Standalone tb_stack_theta_std_mean remains strictly blocked
+        with pytest.raises(StandaloneTopoBridgeBlockedError):
+            select_candidates(
+                candidates[:4],
+                requested_features=[ALIASING_FLOW_ANGLE_FEATURE],
+                solver_fidelity="turbulent_dw",
+            )
+
+    def test_cli_benchmark_and_select_with_within_family_presets(self, tmp_path):
+        candidates = _make_turbulent_dw_17_dataset()
+        dataset_path = tmp_path / "turbulent_dw.json"
+        dataset_path.write_text(
+            json.dumps({"solver_fidelity": "turbulent_dw", "candidates": candidates}),
+            encoding="utf-8",
+        )
+        report_path = tmp_path / "bm_report.json"
+
+        r_bm = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "topobridge.cli",
+                "benchmark",
+                str(dataset_path),
+                "--within-family-presets",
+                "baseline_3f_plus_log10_d_h_mm,baseline_3f_plus_log10_pe_wall",
+                "--output",
+                str(report_path),
+            ],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert r_bm.returncode == 0, r_bm.stderr
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        assert report["default_selector"] == "baseline_3f"
+        assert report["models"]["baseline_3f"]["global_top1_regret_k"] == 0.0
+        assert "baseline_3f_plus_log10_d_h_mm" in report["within_family_presets"]
+        assert "baseline_3f_plus_log10_pe_wall" in report["within_family_presets"]
+
+        train_path = tmp_path / "train.json"
+        test_path = tmp_path / "test.json"
+        train_path.write_text(
+            json.dumps(
+                {
+                    "candidates": [
+                        c for c in candidates if c["family"] != "straight_channel"
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        test_path.write_text(
+            json.dumps(
+                {
+                    "candidates": [
+                        c for c in candidates if c["family"] == "straight_channel"
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        sel_path = tmp_path / "sel_preset.json"
+        r_sel = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "topobridge.cli",
+                "select",
+                str(test_path),
+                "--training-candidates",
+                str(train_path),
+                "--feature-preset",
+                "baseline_3f_plus_log10_d_h_mm",
+                "--solver-fidelity",
+                "turbulent_dw",
+                "--output",
+                str(sel_path),
+            ],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert r_sel.returncode == 0, r_sel.stderr
+        sel = json.loads(sel_path.read_text(encoding="utf-8"))
+        assert sel["feature_preset_used"] == "baseline_3f_plus_log10_d_h_mm"
+        assert sel["within_family_preset_applied"] is True
+        assert sel["selected_top_candidate_id"] == "straight_ch_20_d50"
