@@ -7,7 +7,6 @@ This module does NOT import coldplate-design-engine internals at runtime.
 All coldplate-engine artifact schemas are reproduced locally via docs/FIELD_CONTRACT.md.
 """
 
-import hashlib
 import json
 import subprocess
 from dataclasses import dataclass, field, asdict
@@ -15,6 +14,8 @@ from pathlib import Path
 from typing import Optional, Dict, Any, Tuple
 
 import numpy as np
+
+from topobridge.io.provenance import compute_file_sha256
 
 
 # --- Data structures ---
@@ -95,7 +96,7 @@ def load_field_bundle(
         raise FileNotFoundError(f"Artifact not found: {artifact_path}")
 
     # Compute file hash BEFORE loading (hash raw bytes)
-    sha256 = _sha256_file(artifact_path)
+    sha256 = compute_file_sha256(artifact_path)
 
     # Load arrays
     data = np.load(str(artifact_path), allow_pickle=False)
@@ -157,15 +158,6 @@ def load_field_bundle(
 
 
 # --- Internal helpers ---
-
-def _sha256_file(path: Path) -> str:
-    """Compute SHA-256 hex digest of file contents."""
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
 
 def _coerce_float64(arr: np.ndarray, name: str) -> np.ndarray:
     if arr.dtype in (np.float32, np.float64):

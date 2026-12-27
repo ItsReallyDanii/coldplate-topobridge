@@ -30,6 +30,17 @@ def _load_schema(schema_name: str) -> dict:
         return json.load(f)
 
 
+def _validate_against_schema(record: dict, schema_name: str) -> None:
+    """Validate a record against a named bridge-local schema."""
+    if not _JSONSCHEMA_AVAILABLE:
+        raise ImportError(
+            "jsonschema is required for schema validation. "
+            "Install with: pip install jsonschema"
+        )
+    schema = _load_schema(schema_name)
+    jsonschema.validate(instance=record, schema=schema)
+
+
 def validate_field_frame(record: dict) -> None:
     """Validate a field_contract.json record against bridge_field_frame.schema.json.
 
@@ -41,13 +52,7 @@ def validate_field_frame(record: dict) -> None:
         ImportError: If jsonschema is not installed.
         FileNotFoundError: If schema file not found.
     """
-    if not _JSONSCHEMA_AVAILABLE:
-        raise ImportError(
-            "jsonschema is required for schema validation. "
-            "Install with: pip install jsonschema"
-        )
-    schema = _load_schema("bridge_field_frame")
-    jsonschema.validate(instance=record, schema=schema)
+    _validate_against_schema(record, "bridge_field_frame")
 
 
 def validate_signature_record(record: dict) -> None:
@@ -59,13 +64,7 @@ def validate_signature_record(record: dict) -> None:
     Raises:
         jsonschema.ValidationError: If validation fails.
     """
-    if not _JSONSCHEMA_AVAILABLE:
-        raise ImportError(
-            "jsonschema is required for schema validation. "
-            "Install with: pip install jsonschema"
-        )
-    schema = _load_schema("bridge_signature_stream")
-    jsonschema.validate(instance=record, schema=schema)
+    _validate_against_schema(record, "bridge_signature_stream")
 
 
 def validate_manifest(manifest_path: Union[str, Path]) -> dict:

@@ -27,10 +27,10 @@ from topobridge.adapters.stage4_velocity_adapter import (
     Stage4SliceConfig,
 )
 from topobridge.encode.field_to_signature import field_to_signatures, encode_field_stack
+from topobridge.io.bundle_writer import write_artifact_bundle
 from topobridge.io.schema_validate import validate_bundle_dir
 from topobridge.io.provenance import (
     build_run_provenance,
-    build_manifest,
     compute_file_sha256,
 )
 from topobridge.ranking import (
@@ -83,64 +83,12 @@ def cmd_run(args) -> int:
     )
 
     # Step 3: Write outputs
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    # --- field_contract.json ---
-    ny, nx = bundle.shape
-    mag = encoder_output.magnitude_field
-    fluid_mask = ~bundle.solid_mask.astype(bool)
-    if fluid_mask.any():
-        fluid_mags = mag[fluid_mask]
-        mag_stats = {
-            "mean": float(fluid_mags.mean()),
-            "std": float(fluid_mags.std()),
-            "min": float(fluid_mags.min()),
-            "max": float(fluid_mags.max()),
-        }
-    else:
-        mag_stats = {"mean": 0.0, "std": 0.0, "min": 0.0, "max": 0.0}
-
-    field_contract = {
-        "schema_version": "1.0.0",
-        "bridge_schema_id": "bridge_field_frame",
-        "input_file": str(artifact_path),
-        "input_sha256": bundle.input_sha256,
-        "provenance": bundle.provenance.to_dict(),
-        "field_shape": [ny, nx],
-        "field_dtype": "float64",
-        "has_scalar": bundle.scalar is not None,
-        "solid_mask_fraction": float(bundle.solid_mask.mean()),
-        "low_signal_fraction": summary["low_signal_fraction"],
-        "low_signal_threshold": encoder_output.low_signal_threshold,
-        "magnitude_stats": mag_stats,
-    }
-
-    with open(output_dir / "field_contract.json", "w", encoding="utf-8") as f:
-        json.dump(field_contract, f, indent=2, sort_keys=True)
-
-    # --- signatures.jsonl ---
-    with open(output_dir / "signatures.jsonl", "w", encoding="utf-8") as f:
-        for rec in encoder_output.records:
-            f.write(json.dumps(rec.to_dict(), sort_keys=True) + "\n")
-
-    # --- summary.json ---
-    with open(output_dir / "summary.json", "w", encoding="utf-8") as f:
-        json.dump(encoder_output.summary, f, indent=2, sort_keys=True)
-
-    # --- manifest.json ---
-    run_prov = build_run_provenance(
-        input_sha256=bundle.input_sha256,
-        source_repo=bundle.provenance.source_repo,
-        source_stage=bundle.provenance.source_stage,
-        source_artifact=bundle.provenance.source_artifact,
-        source_commit=bundle.provenance.source_commit,
-        preprocessing=bundle.provenance.preprocessing,
-        grid_shape=bundle.shape,
-        low_signal_threshold=encoder_output.low_signal_threshold,
+    manifest = write_artifact_bundle(
+        output_dir=output_dir,
+        bundle=bundle,
+        encoder_output=encoder_output,
+        input_file=artifact_path,
     )
-    manifest = build_manifest(output_dir, bundle.input_sha256, run_prov)
-    with open(output_dir / "manifest.json", "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=2, sort_keys=True)
 
     print(f"[bridge:run] Artifact bundle written to: {output_dir}")
     print(f"[bridge:run] Run SHA256: {manifest['bridge_run_sha256'][:12]}...")
@@ -239,60 +187,12 @@ def cmd_stage4(args) -> int:
     )
 
     # Step 3: Write outputs
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    ny, nx = bundle.shape
-    mag = encoder_output.magnitude_field
-    fluid_mask_arr = ~bundle.solid_mask.astype(bool)
-    if fluid_mask_arr.any():
-        fluid_mags = mag[fluid_mask_arr]
-        mag_stats = {
-            "mean": float(fluid_mags.mean()),
-            "std": float(fluid_mags.std()),
-            "min": float(fluid_mags.min()),
-            "max": float(fluid_mags.max()),
-        }
-    else:
-        mag_stats = {"mean": 0.0, "std": 0.0, "min": 0.0, "max": 0.0}
-
-    field_contract = {
-        "schema_version": "1.0.0",
-        "bridge_schema_id": "bridge_field_frame",
-        "input_file": str(vel_path),
-        "input_sha256": bundle.input_sha256,
-        "provenance": bundle.provenance.to_dict(),
-        "field_shape": [ny, nx],
-        "field_dtype": "float64",
-        "has_scalar": bundle.scalar is not None,
-        "solid_mask_fraction": float(bundle.solid_mask.mean()),
-        "low_signal_fraction": summary["low_signal_fraction"],
-        "low_signal_threshold": encoder_output.low_signal_threshold,
-        "magnitude_stats": mag_stats,
-    }
-
-    with open(output_dir / "field_contract.json", "w", encoding="utf-8") as f:
-        json.dump(field_contract, f, indent=2, sort_keys=True)
-
-    with open(output_dir / "signatures.jsonl", "w", encoding="utf-8") as f:
-        for rec in encoder_output.records:
-            f.write(json.dumps(rec.to_dict(), sort_keys=True) + "\n")
-
-    with open(output_dir / "summary.json", "w", encoding="utf-8") as f:
-        json.dump(encoder_output.summary, f, indent=2, sort_keys=True)
-
-    run_prov = build_run_provenance(
-        input_sha256=bundle.input_sha256,
-        source_repo=bundle.provenance.source_repo,
-        source_stage=bundle.provenance.source_stage,
-        source_artifact=bundle.provenance.source_artifact,
-        source_commit=bundle.provenance.source_commit,
-        preprocessing=bundle.provenance.preprocessing,
-        grid_shape=bundle.shape,
-        low_signal_threshold=encoder_output.low_signal_threshold,
+    manifest = write_artifact_bundle(
+        output_dir=output_dir,
+        bundle=bundle,
+        encoder_output=encoder_output,
+        input_file=vel_path,
     )
-    manifest = build_manifest(output_dir, bundle.input_sha256, run_prov)
-    with open(output_dir / "manifest.json", "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=2, sort_keys=True)
 
     print(f"[bridge:stage4] Artifact bundle written to: {output_dir}")
     print(f"[bridge:stage4] Run SHA256: {manifest['bridge_run_sha256'][:12]}...")
