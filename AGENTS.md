@@ -44,6 +44,15 @@ python repo_librarian/check_in.py validate
 
 # Verify local alignment between .github/rulesets/main.json and .github/workflows/ci.yml
 ./scripts/sync_main_ruleset.sh --check-local
+
+# Build wheel/sdist and verify the built wheel in a clean venv outside the repository
+python -m pip install build
+rm -rf dist && python -m build
+SMOKE_DIR="$(mktemp -d)"
+python -m venv "${SMOKE_DIR}/venv"
+"${SMOKE_DIR}/venv/bin/pip" install dist/topobridge-*.whl
+(cd "${SMOKE_DIR}" && "${SMOKE_DIR}/venv/bin/topobridge" --help >/dev/null && "${SMOKE_DIR}/venv/bin/python" -c "from topobridge.io.schema_validate import validate_field_frame; validate_field_frame({'schema_version':'1.0.0','bridge_schema_id':'bridge_field_frame','input_file':'smoke.npz','input_sha256':'a'*64,'provenance':{'schema_version':'1.0.0','source_repo':'smoke','source_stage':'stage1','source_artifact':'smoke.npz','preprocessing':[],'grid_nx':4,'grid_ny':4,'field_frozen_at':'2026-03-10T17:00:00Z'},'field_shape':[4,4],'field_dtype':'float64','has_scalar':False,'solid_mask_fraction':0.0,'low_signal_fraction':0.0,'low_signal_threshold':0.01,'magnitude_stats':{'mean':1.0,'std':0.0,'min':1.0,'max':1.0}})")
+rm -rf "${SMOKE_DIR}"
 ```
 
 All commands must exit with status `0`. Do not skip or weaken existing tests in `tests/` or catalog validation checks in `repo_librarian/check_in.py`.
