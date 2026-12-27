@@ -20,7 +20,6 @@ if str(EXPERIMENTS_ROOT) not in sys.path:
     sys.path.insert(0, str(EXPERIMENTS_ROOT))
 
 from _common import (
-    FIXED_FROZEN_AT,
     STRAIGHT_CHANNEL_HEIGHT,
     _build_sidecar_meta,
     _circular_obstruction_channel,
