@@ -25,7 +25,6 @@ from _common import (
     DOMAIN_Y_MAX,
     DOMAIN_Y_MIN,
     STRAIGHT_CHANNEL_HEIGHT,
-    _ZIP_TIMESTAMP,
     _get_repo_git_sha,
     _make_cell_centered_grid,
     _variable_height_channel_streamfunction,
