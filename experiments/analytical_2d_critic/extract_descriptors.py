@@ -25,6 +25,7 @@ from _common import (
 )
 from topobridge.adapters.coldplate_field_loader import load_field_bundle
 from topobridge.encode.field_to_signature import field_to_signatures
+from topobridge.io.bundle_writer import write_signatures_jsonl
 from topobridge.io.schema_validate import validate_field_frame, validate_signature_record
 
 
@@ -92,11 +93,13 @@ def extract_case(
     )
 
     _write_json(output_dir / "field_contract.json", field_contract)
-    with open(output_dir / "signatures.jsonl", "w", encoding="utf-8", newline="\n") as handle:
+
+    def _validated_records():
         for record in encoder_output.records:
-            record_dict = record.to_dict()
-            validate_signature_record(record_dict)
-            handle.write(json.dumps(record_dict, sort_keys=True) + "\n")
+            validate_signature_record(record.to_dict())
+            yield record
+
+    write_signatures_jsonl(output_dir / "signatures.jsonl", _validated_records())
     _write_json(output_dir / "summary.json", summary)
     _write_json(output_dir / "descriptor_summary.json", descriptor_summary)
 
