@@ -4,9 +4,11 @@ harness, Navier-Stokes CHT promotion gate, and CLI subcommands.
 
 from __future__ import annotations
 
+import gc
 import json
 import subprocess
 import sys
+import tracemalloc
 from pathlib import Path
 from typing import Any
 
@@ -569,6 +571,178 @@ class TestMultiSliceStackAggregation:
                 slice_indices=[99],
             )
         assert opened_handles[-1].fid is None
+
+        # 6. NaN in sliced u/v raises ValueError and closes handle
+        nan_vel = tmp_path / "nan_vel.npz"
+        nan_vx = arr.copy()
+        nan_vx[1, 1, 2] = np.nan
+        np.savez_compressed(str(nan_vel), vx=nan_vx, vy=arr, vz=arr)
+        with pytest.raises(ValueError, match="NaN found in sliced velocity field"):
+            load_stage4_field_bundle(
+                Stage4SliceConfig(
+                    velocity_field_path=str(nan_vel),
+                    provenance_path=str(prov_path),
+                    slice_axis="z",
+                    slice_index=2,
+                )
+            )
+        assert opened_handles[-1].fid is None
+
+        # 7. Mismatched axial component shape still raises when scalar is disabled
+        bad_vz_vel = tmp_path / "bad_vz_shape.npz"
+        np.savez_compressed(
+            str(bad_vz_vel),
+            vx=arr,
+            vy=arr,
+            vz=np.ones((4, 4, 3), dtype=np.float64),
+        )
+        with pytest.raises(ValueError, match="must all have the same shape"):
+            load_stage4_field_stack(
+                str(bad_vz_vel),
+                str(prov_path),
+                slice_axis="z",
+                include_axial_as_scalar=False,
+            )
+        assert opened_handles[-1].fid is None
+
+    @pytest.mark.parametrize("dtype", [np.float32, np.float64])
+    @pytest.mark.parametrize("compressed", [False, True])
+    def test_stage4_streaming_stack_peak_memory_and_bit_identical_parity(
+        self, tmp_path, dtype, compressed
+    ):
+        shape = (64, 68, 72)
+        rng = np.random.default_rng(2026)
+        vx = rng.standard_normal(shape).astype(dtype)
+        vy = rng.standard_normal(shape).astype(dtype)
+        vz = rng.standard_normal(shape).astype(dtype)
+        # Include exact zero-velocity solid cells
+        vx[:6, :6, :] = 0.0
+        vy[:6, :6, :] = 0.0
+        vz[:6, :6, :] = 0.0
+
+        vel_path = tmp_path / f"vel_{dtype.__name__}_{compressed}.npz"
+        prov_path = tmp_path / "provenance.json"
+        saver = np.savez_compressed if compressed else np.savez
+        saver(str(vel_path), vx=vx, vy=vy, vz=vz)
+        prov_path.write_text(
+            json.dumps(
+                {
+                    "candidate_id": "streaming_parity_cand",
+                    "stage": "stage4_sim",
+                    "git_sha": "abcdef012345",
+                    "timestamp": "2026-03-10T17:00:00Z",
+                    "simulation": {"grid": {"voxel_size_mm": 0.2}},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # Measure peak traced memory during multi-slice stack load
+        gc.collect()
+        tracemalloc.start()
+        try:
+            bundles_z, resolved_z = load_stage4_field_stack(
+                str(vel_path),
+                str(prov_path),
+                slice_axis="z",
+                n_slices=5,
+            )
+            _, peak_bytes = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        single_f64_volume_bytes = int(np.prod(shape)) * np.dtype(np.float64).itemsize
+        three_f64_volumes_bytes = 3 * single_f64_volume_bytes
+        # Streaming keeps peak memory well below three full 3D float64 volumes
+        assert peak_bytes < three_f64_volumes_bytes * 0.65, (
+            f"Peak traced memory {peak_bytes} bytes too high relative to "
+            f"3x float64 volumes ({three_f64_volumes_bytes} bytes) "
+            f"for dtype={dtype.__name__}, compressed={compressed}"
+        )
+        assert len(bundles_z) == len(resolved_z) == 5
+
+        # Reference eager float64 volumes for bit-identical parity across x, y, z axes
+        vx_f64 = vx.astype(np.float64)
+        vy_f64 = vy.astype(np.float64)
+        vz_f64 = vz.astype(np.float64)
+        axis_indices = {"x": [5, 32, 58], "y": [4, 34, 62], "z": [6, 36, 65]}
+
+        for axis, indices in axis_indices.items():
+            for include_scalar in (True, False):
+                stack_bundles, resolved = load_stage4_field_stack(
+                    str(vel_path),
+                    str(prov_path),
+                    slice_axis=axis,
+                    slice_indices=indices,
+                    include_axial_as_scalar=include_scalar,
+                )
+                assert resolved == indices
+
+                for sidx, bundle in zip(indices, stack_bundles, strict=True):
+                    if axis == "z":
+                        ref_u = vx_f64[:, :, sidx].T.copy()
+                        ref_v = vy_f64[:, :, sidx].T.copy()
+                        ref_scalar = (
+                            vz_f64[:, :, sidx].T.copy() if include_scalar else None
+                        )
+                    elif axis == "y":
+                        ref_u = vx_f64[:, sidx, :].T.copy()
+                        ref_v = vz_f64[:, sidx, :].T.copy()
+                        ref_scalar = (
+                            vy_f64[:, sidx, :].T.copy() if include_scalar else None
+                        )
+                    else:
+                        ref_u = vy_f64[sidx, :, :].T.copy()
+                        ref_v = vz_f64[sidx, :, :].T.copy()
+                        ref_scalar = (
+                            vx_f64[sidx, :, :].T.copy() if include_scalar else None
+                        )
+
+                    ref_mag = np.sqrt(
+                        ref_u**2
+                        + ref_v**2
+                        + (ref_scalar**2 if ref_scalar is not None else 0)
+                    )
+                    ref_max = ref_mag.max()
+                    ref_thresh = 1e-3 * ref_max if ref_max > 0 else 0.0
+                    ref_solid = (ref_mag < ref_thresh).astype(np.uint8)
+
+                    assert bundle.u.dtype == np.float64
+                    assert bundle.v.dtype == np.float64
+                    assert bundle.u.base is None
+                    assert bundle.v.base is None
+                    assert np.array_equal(bundle.u, ref_u)
+                    assert np.array_equal(bundle.v, ref_v)
+                    assert np.array_equal(bundle.solid_mask, ref_solid)
+
+                    if include_scalar:
+                        assert bundle.scalar is not None
+                        assert bundle.scalar.dtype == np.float64
+                        assert bundle.scalar.base is None
+                        assert np.array_equal(bundle.scalar, ref_scalar)
+                    else:
+                        assert bundle.scalar is None
+
+                    single = load_stage4_field_bundle(
+                        Stage4SliceConfig(
+                            velocity_field_path=str(vel_path),
+                            provenance_path=str(prov_path),
+                            slice_axis=axis,
+                            slice_index=sidx,
+                            include_axial_as_scalar=include_scalar,
+                        )
+                    )
+                    assert np.array_equal(single.u, bundle.u)
+                    assert np.array_equal(single.v, bundle.v)
+                    assert np.array_equal(single.solid_mask, bundle.solid_mask)
+                    if include_scalar:
+                        assert single.scalar is not None
+                        assert single.scalar.base is None
+                        assert np.array_equal(single.scalar, bundle.scalar)
+                    else:
+                        assert single.scalar is None
+                    assert single.input_sha256 == bundle.input_sha256
+                    assert single.provenance.to_dict() == bundle.provenance.to_dict()
 
 
 class TestPrimarySelectionAndGuardrails:
