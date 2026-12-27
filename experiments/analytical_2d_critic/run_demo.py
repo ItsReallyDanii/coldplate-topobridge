@@ -3,11 +3,27 @@
 from __future__ import annotations
 
 import argparse
-import json
+import sys
 from pathlib import Path
 
+EXPERIMENTS_ROOT = Path(__file__).resolve().parents[1]
+if str(EXPERIMENTS_ROOT) not in sys.path:
+    sys.path.insert(0, str(EXPERIMENTS_ROOT))
+
+from _common import (
+    _format_case_observation,
+    _render_critic_cli_summary,
+    _write_json,
+)
 from generate_fields import DEFAULT_NX, DEFAULT_NY, EXPERIMENT_LABEL, generate_cases
 from extract_descriptors import DEFAULT_LOW_SIGNAL_THRESHOLD, extract_case
+
+
+_CASE_OBSERVATION_DETAILS = {
+    "straight_channel": "mostly axial flow with near-zero directional spread",
+    "single_obstruction": "localized turning around the internal blockage",
+    "constricted_channel": "smooth throat-driven acceleration with broader directional change",
+}
 
 
 def run_demo(
@@ -36,9 +52,7 @@ def run_demo(
         )
 
     critic_summary = _build_critic_summary(case_results=case_results)
-    with open(output_root / "critic_comparison.json", "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(critic_summary, handle, indent=2, sort_keys=True)
-        handle.write("\n")
+    _write_json(output_root / "critic_comparison.json", critic_summary)
 
     return critic_summary
 
@@ -108,36 +122,24 @@ def _build_critic_summary(case_results: list[dict[str, object]]) -> dict[str, ob
 
 
 def _render_cli_summary(critic_summary: dict[str, object]) -> list[str]:
-    rows = [EXPERIMENT_LABEL]
-    for item in critic_summary["case_summaries"]:
-        rows.append(
+    return _render_critic_cli_summary(
+        experiment_label=EXPERIMENT_LABEL,
+        critic_summary=critic_summary,
+        format_case_row=lambda item: (
             f"{item['case_id']}: {item['provenance_class']} | "
             f"theta_std={item['theta_std_rad']:.6f} | "
             f"deflection={item['deflection_fraction']:.6f} | "
             f"complexity={item['bounded_complexity_index']:.6f}"
-        )
-    rows.append(
-        "ordering_low_to_high="
-        + ",".join(critic_summary["bounded_critic_summary"]["ordering_low_to_high"])
+        ),
     )
-    rows.append(
-        "recommendation=" + critic_summary["bounded_critic_summary"]["recommendation"]
-    )
-    return rows
 
 
 def _case_observation(item: dict[str, object], role: str) -> str:
-    case_id = item["case_id"]
-    if case_id == "straight_channel":
-        detail = "mostly axial flow with near-zero directional spread"
-    elif case_id == "single_obstruction":
-        detail = "localized turning around the internal blockage"
-    elif case_id == "constricted_channel":
-        detail = "smooth throat-driven acceleration with broader directional change"
-    else:
-        detail = "descriptor behavior specific to this sandbox geometry"
-
-    return f"{case_id} is the {role}-complexity case: {detail}."
+    return _format_case_observation(
+        item=item,
+        role=role,
+        case_details=_CASE_OBSERVATION_DETAILS,
+    )
 
 
 def main() -> int:
