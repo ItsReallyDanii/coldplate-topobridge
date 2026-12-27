@@ -14,19 +14,20 @@ NOT_PROVEN:
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 
 
-PRIMARY_FEATURES: Tuple[str, ...] = ("wetted_area_cm2", "porosity", "log10_r_h")
-WETTED_AREA_ONLY_FEATURES: Tuple[str, ...] = ("wetted_area_cm2",)
-TOPOBRIDGE_STACK_FEATURES: Tuple[str, ...] = (
+PRIMARY_FEATURES: tuple[str, ...] = ("wetted_area_cm2", "porosity", "log10_r_h")
+WETTED_AREA_ONLY_FEATURES: tuple[str, ...] = ("wetted_area_cm2",)
+TOPOBRIDGE_STACK_FEATURES: tuple[str, ...] = (
     "tb_stack_theta_std_mean",
     "tb_stack_grad_mean",
     "tb_stack_trans_ratio_mean",
 )
-COMBINED_FEATURES: Tuple[str, ...] = PRIMARY_FEATURES + TOPOBRIDGE_STACK_FEATURES
+COMBINED_FEATURES: tuple[str, ...] = PRIMARY_FEATURES + TOPOBRIDGE_STACK_FEATURES
 
 REQUIRED_SOLVER_FIDELITY = "navier_stokes_cht"
 TPMS_SNR_THRESHOLD = 1.0
@@ -107,7 +108,7 @@ def fit_predict_ridge(
 
 
 def _extract_feature_matrix(
-    candidates: Sequence[Dict[str, Any]],
+    candidates: Sequence[dict[str, Any]],
     feature_names: Sequence[str],
 ) -> np.ndarray:
     rows = []
@@ -131,7 +132,7 @@ def _extract_feature_matrix(
 
 
 def has_all_features(
-    candidates: Sequence[Dict[str, Any]],
+    candidates: Sequence[dict[str, Any]],
     feature_names: Sequence[str],
 ) -> bool:
     """Return True iff every candidate has finite non-None values for all feature_names."""
@@ -151,14 +152,14 @@ def has_all_features(
 
 
 def evaluate_lofo_model(
-    candidates: Sequence[Dict[str, Any]],
+    candidates: Sequence[dict[str, Any]],
     feature_names: Sequence[str],
     *,
     target_key: str = "hotspot_temp_k",
     family_key: str = "family",
     id_key: str = "candidate_id",
     alpha: float = 1.0,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Evaluate a feature set under strict Leave-One-Family-Out Ridge regression.
 
     Lower `target_key` (hotspot temperature in K) is better.
@@ -179,7 +180,7 @@ def evaluate_lofo_model(
     cand_ids = [str(c.get(id_key, f"cand_{i}")) for i, c in enumerate(candidates)]
 
     y_pred = np.empty_like(y)
-    per_family_regret: Dict[str, Dict[str, Any]] = {}
+    per_family_regret: dict[str, dict[str, Any]] = {}
 
     for held_out in unique_families:
         test_mask = np.array([f == held_out for f in families], dtype=bool)
@@ -256,20 +257,20 @@ def evaluate_lofo_model(
 
 
 def compute_tpms_slice_snr(
-    candidates: Sequence[Dict[str, Any]],
+    candidates: Sequence[dict[str, Any]],
     *,
     family_key: str = "family",
     tpms_family_tokens: Sequence[str] = _DEFAULT_TPMS_FAMILY_TOKENS,
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     """Compute TPMS slice-to-slice SNR from per-candidate slice_metrics if available.
 
     SNR for a metric = std(candidate_means) / rms(candidate_slice_stds).
     Returns None if fewer than 2 TPMS candidates provide per-slice metrics.
     """
-    tpms_theta_means: List[float] = []
-    tpms_theta_stds: List[float] = []
-    tpms_grad_means: List[float] = []
-    tpms_grad_stds: List[float] = []
+    tpms_theta_means: list[float] = []
+    tpms_theta_stds: list[float] = []
+    tpms_grad_means: list[float] = []
+    tpms_grad_stds: list[float] = []
 
     for cand in candidates:
         fam = str(cand.get(family_key, "")).lower()
@@ -293,7 +294,7 @@ def compute_tpms_slice_snr(
     if len(tpms_theta_means) < 2:
         return None
 
-    def _snr(means: List[float], stds: List[float]) -> float:
+    def _snr(means: list[float], stds: list[float]) -> float:
         signal = float(np.std(means))
         noise = float(np.sqrt(np.mean(np.square(stds))))
         if noise == 0.0:
@@ -311,11 +312,11 @@ def compute_tpms_slice_snr(
 
 
 def _compute_worst_family_regression(
-    without_report: Dict[str, Any],
-    with_report: Dict[str, Any],
-) -> Tuple[float, Dict[str, float]]:
+    without_report: dict[str, Any],
+    with_report: dict[str, Any],
+) -> tuple[float, dict[str, float]]:
     """Compute per-family regret delta (without - with) and worst-family regression (K)."""
-    per_family_delta: Dict[str, float] = {}
+    per_family_delta: dict[str, float] = {}
     worst_regression = 0.0
     for fam, without_info in without_report["per_family_regret"].items():
         with_info = with_report["per_family_regret"][fam]
@@ -332,11 +333,11 @@ def _compute_worst_family_regression(
 def evaluate_promotion_gate(
     *,
     solver_fidelity: str,
-    wetted_area_report: Dict[str, Any],
-    baseline_3f_report: Dict[str, Any],
-    combined_report: Optional[Dict[str, Any]],
-    tpms_slice_snr: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    wetted_area_report: dict[str, Any],
+    baseline_3f_report: dict[str, Any],
+    combined_report: dict[str, Any] | None,
+    tpms_slice_snr: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Evaluate the machine-readable Navier-Stokes CHT promotion gate.
 
     All checks must pass to enable multi-slice TopoBridge as a secondary ranker:
@@ -432,7 +433,7 @@ def evaluate_promotion_gate(
         "tpms_slice_snr_exceeds_1": snr_ok,
     }
 
-    failed_reasons: List[str] = []
+    failed_reasons: list[str] = []
     if not checks["solver_fidelity_is_navier_stokes_cht"]:
         failed_reasons.append(
             f"Solver fidelity '{solver_fidelity}' does not satisfy required "
@@ -491,16 +492,16 @@ def evaluate_promotion_gate(
 
 
 def run_lofo_benchmark(
-    candidates: Sequence[Dict[str, Any]],
+    candidates: Sequence[dict[str, Any]],
     *,
     solver_fidelity: str = "surrogate",
     alpha: float = 1.0,
     target_key: str = "hotspot_temp_k",
     family_key: str = "family",
     id_key: str = "candidate_id",
-    tpms_slice_snr: Optional[Dict[str, Any]] = None,
+    tpms_slice_snr: dict[str, Any] | None = None,
     include_standalone_diagnostic: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Run the full LOFO benchmark harness and emit a machine-readable gate verdict.
 
     Runs cleanly when candidates contain only the primary geometric/hydraulic
@@ -524,8 +525,8 @@ def run_lofo_benchmark(
         alpha=alpha,
     )
 
-    combined_report: Optional[Dict[str, Any]] = None
-    standalone_diagnostic: Optional[Dict[str, Any]] = None
+    combined_report: dict[str, Any] | None = None
+    standalone_diagnostic: dict[str, Any] | None = None
     if has_all_features(candidates, TOPOBRIDGE_STACK_FEATURES):
         combined_report = evaluate_lofo_model(
             candidates,

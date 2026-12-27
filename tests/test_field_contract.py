@@ -26,6 +26,7 @@ except ImportError:
 
 from topobridge.adapters.coldplate_field_loader import load_field_bundle, FieldBundle
 from topobridge.encode.field_to_signature import field_to_signatures
+from topobridge.io import schema_validate
 from topobridge.io.schema_validate import validate_field_frame, validate_signature_record
 
 
@@ -175,6 +176,136 @@ class TestFieldFrameSchemaValidation:
         }
         validate_signature_record(record)
 
+    def test_invalid_records_raise_validation_error(self):
+        """Invalid field-frame and signature records raise jsonschema.ValidationError."""
+        invalid_field_frame = {
+            "schema_version": "1.0.0",
+            "bridge_schema_id": "bridge_field_frame",
+        }
+        with pytest.raises(jsonschema.ValidationError):
+            validate_field_frame(invalid_field_frame)
+
+        invalid_signature = {
+            "schema_version": "1.0.0",
+            "bridge_schema_id": "bridge_signature_stream",
+            "record_id": "abcdef012345678",
+            "i": "not-an-int",
+            "j": 0,
+            "is_solid": False,
+            "is_low_signal": False,
+            "theta_bridge": 0.0,
+            "magnitude": 1.0,
+        }
+        with pytest.raises(jsonschema.ValidationError):
+            validate_signature_record(invalid_signature)
+
+    def test_repeated_calls_load_each_schema_once(self, monkeypatch):
+        """Repeated validations should load and compile each schema only once."""
+        schema_validate._build_validator.cache_clear()
+        calls = []
+        original_load = schema_validate._load_schema
+
+        def spy_load(schema_name: str) -> dict:
+            calls.append(schema_name)
+            return original_load(schema_name)
+
+        monkeypatch.setattr(schema_validate, "_load_schema", spy_load)
+
+        field_record = {
+            "schema_version": "1.0.0",
+            "bridge_schema_id": "bridge_field_frame",
+            "input_file": "foo.npz",
+            "input_sha256": "a" * 64,
+            "provenance": {
+                "schema_version": "1.0.0",
+                "source_repo": "r",
+                "source_stage": "s",
+                "source_artifact": "a",
+                "preprocessing": [],
+                "grid_nx": 8,
+                "grid_ny": 8,
+                "field_frozen_at": "2026-03-10T17:00:00Z",
+            },
+            "field_shape": [8, 8],
+            "field_dtype": "float64",
+            "has_scalar": False,
+            "solid_mask_fraction": 0.0,
+            "low_signal_fraction": 0.0,
+            "low_signal_threshold": 0.01,
+            "magnitude_stats": {"mean": 1.0, "std": 0.0, "min": 1.0, "max": 1.0},
+        }
+        sig_record = {
+            "schema_version": "1.0.0",
+            "bridge_schema_id": "bridge_signature_stream",
+            "record_id": "abcdef012345678",
+            "i": 0,
+            "j": 0,
+            "is_solid": False,
+            "is_low_signal": False,
+            "theta_bridge": 0.5,
+            "magnitude": 1.0,
+            "scalar": None,
+        }
+
+        for _ in range(5):
+            assert validate_field_frame(field_record) is None
+            assert validate_signature_record(sig_record) is None
+
+        assert calls == ["bridge_field_frame", "bridge_signature_stream"]
+
+    def test_missing_schema_raises_file_not_found(self, tmp_path, monkeypatch):
+        """Missing schema files raise FileNotFoundError and are not cached."""
+        monkeypatch.setattr(schema_validate, "_SCHEMA_DIR", tmp_path)
+
+        with pytest.raises(FileNotFoundError):
+            validate_field_frame({})
+        with pytest.raises(FileNotFoundError):
+            validate_field_frame({})
+        with pytest.raises(FileNotFoundError):
+            validate_signature_record({})
+
+    def test_jsonschema_unavailable_raises_import_error(self, monkeypatch):
+        """When _JSONSCHEMA_AVAILABLE is False, both validators raise ImportError."""
+        monkeypatch.setattr(schema_validate, "_JSONSCHEMA_AVAILABLE", False)
+
+        with pytest.raises(ImportError, match="jsonschema"):
+            validate_field_frame({})
+        with pytest.raises(ImportError, match="jsonschema"):
+            validate_signature_record({})
+
+    def test_schema_dir_change_uses_new_schema(self, tmp_path, monkeypatch):
+        """Changing _SCHEMA_DIR resolves a new cache key and does not reuse stale validators."""
+        sig_record = {
+            "schema_version": "1.0.0",
+            "bridge_schema_id": "bridge_signature_stream",
+            "record_id": "abcdef012345678",
+            "i": 0,
+            "j": 0,
+            "is_solid": True,
+            "is_low_signal": False,
+            "theta_bridge": None,
+            "magnitude": 0.0,
+            "scalar": None,
+        }
+        # Populate cache for the default _SCHEMA_DIR
+        validate_signature_record(sig_record)
+
+        # Point _SCHEMA_DIR to a temp directory with a stricter schema requiring an extra field
+        custom_schema = {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "required": ["custom_required_key"],
+            "properties": {"custom_required_key": {"type": "string"}},
+        }
+        (tmp_path / "bridge_signature_stream.schema.json").write_text(
+            json.dumps(custom_schema), encoding="utf-8"
+        )
+        monkeypatch.setattr(schema_validate, "_SCHEMA_DIR", tmp_path)
+
+        with pytest.raises(jsonschema.ValidationError):
+            validate_signature_record(sig_record)
+        assert validate_signature_record({"custom_required_key": "ok"}) is None
+
 
 # --- Loader validation tests ---
 
@@ -253,7 +384,7 @@ class TestLoaderValidation:
     def test_scalar_loaded_when_present(self, tmp_path):
         ny, nx = 8, 8
         u, v, solid_mask = _make_uniform_field(ny, nx)
-        scalar = np.random.rand(ny, nx).astype(np.float64)
+        scalar = np.random.default_rng(0).random((ny, nx)).astype(np.float64)
         npz_path, _ = _write_npz_and_meta(tmp_path, u, v, solid_mask, scalar=scalar)
         bundle = load_field_bundle(str(npz_path))
         assert bundle.scalar is not None
